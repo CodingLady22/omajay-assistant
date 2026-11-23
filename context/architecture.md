@@ -67,7 +67,7 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 │   │   ├── scripts.ts                 → GET/POST /api/scripts
 │   │   ├── calendar.ts                → GET /api/calendar, POST /api/calendar/propose
 │   │   ├── dms.ts                     → GET /api/dms, POST /api/dms/draft-reply
-│   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts
+│   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts, PUT /api/contracts/:id (terms), POST /api/contracts/:id/pdf (render), GET /api/contracts/:id/pdf
 │   │   ├── documents.ts               → GET/POST /api/documents, DELETE /api/documents/:source
 │   │   └── settings.ts                → GET/POST /api/settings — briefing time, reminders, connected-accounts status
 │   │
@@ -151,7 +151,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
     │   │   │   └── UploadDocumentForm.tsx
     │   │   └── common/
     │   │       ├── Chip.tsx
-    │   │       └── ConfirmDialog.tsx
+    │   │       ├── ConfirmDialog.tsx
+    │   │       └── Modal.tsx           → Reusable content-modal shell (feature 28)
     │   └── pages/
     │       ├── LoginPage.tsx           → Password gate, rendered instead of the shell when unauthenticated (feature 26)
     │       ├── ChatPage.tsx
@@ -249,9 +250,12 @@ contract clauses from MongoDB Atlas Vector Search
         ↓
 The LLM drafts the contract grounded ONLY in retrieved material
         ↓
-pdf-lib renders an editable PDF
+Saved to `contracts` collection as structured terms (no PDF yet)
         ↓
-Saved to `contracts` collection + sent to her as a WhatsApp document
+She reviews/edits terms in the Contracts modal, then "Save as PDF":
+pdf-lib renders an editable PDF from the stored terms → GridFS
+        ↓
+Downloadable from the dashboard (WhatsApp document delivery still deferred with feature 05)
 ```
 
 ---
@@ -408,8 +412,9 @@ Drafted contracts.
 | brand       | string   |                                        |
 | deal_summary| string   | What the deal is                       |
 | terms       | ContractTerms | Structured, per-field-groundable terms — see below |
-| pdf_path    | string   | GridFS file id (bucket `contract_pdfs`)|
-| sources     | string[] | `documents.source` filenames that grounded the draft |
+| pdf_path    | string \| null | GridFS file id (bucket `contract_pdfs`), or `null` when no PDF matches the current terms (a new draft has none; a terms edit clears it — feature 28) |
+| sources     | string[] | `documents.source` filenames that grounded the *original* draft — not a claim about hand-edited fields |
+| edited_fields | string[] | Top-level `ContractTerms` keys she has hand-edited since the draft (feature 28). Server-computed by diffing, never trusted from the client. An edited field is no longer grounded; absent/empty on a never-edited or pre-feature-28 contract |
 | status      | string   | "draft" \| "sent"                      |
 | created_at  | Date     |                                        |
 
@@ -436,7 +441,7 @@ Same purpose as in the job-getter project — track each agent invocation and lo
 
 ## File Storage — Contract PDFs
 
-Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id. The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`.
+Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id, or `null` when no PDF matches the current terms. Since feature 28 the PDF is presentation, not data: the structured `terms` are the source of truth, drafting no longer renders a PDF, and one is rendered only by the explicit "Save as PDF" action (`POST /api/contracts/:id/pdf`). Editing terms invalidates it (nulls `pdf_path`, deletes the GridFS file). The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`, which 404s when none exists.
 
 ---
 

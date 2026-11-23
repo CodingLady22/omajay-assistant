@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { API_BASE_URL, setContractStatus } from "@/lib/api";
-import { useChatPrompt } from "@/lib/useChatPrompt";
 import type { Contract, ContractStatus } from "@/lib/types";
 import { Chip } from "@/components/common/Chip";
+import { ChipLink } from "@/components/common/ChipLink";
+import { ContractModal } from "@/components/contracts/ContractModal";
 
 type Props = {
   contract: Contract;
@@ -14,15 +15,10 @@ const STATUS_LABEL: Record<Contract["status"], string> = {
   sent: "Sent",
 };
 
-// Same visual chip, rendered as a real download link — Chip itself only
-// wraps a <button>, so this is inlined rather than forking the component.
-const DOWNLOAD_LINK_CLASSNAME =
-  "rounded-full border border-border px-2.75 py-1 text-[11px] text-text-secondary transition-colors hover:border-pink-mid hover:bg-pink-light hover:text-pink";
-
 export function ContractCard({ contract, onChange }: Props) {
-  const goToChat = useChatPrompt();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
 
   const nextStatus: ContractStatus = contract.status === "draft" ? "sent" : "draft";
   const toggleLabel = contract.status === "draft" ? "Mark sent" : "Mark as draft";
@@ -55,10 +51,12 @@ export function ContractCard({ contract, onChange }: Props) {
       </div>
       <div className="text-xs leading-[1.65] text-text-secondary">{contract.deal_summary}</div>
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <a href={`${API_BASE_URL}/api/contracts/${contract._id}/pdf`} className={DOWNLOAD_LINK_CLASSNAME}>
-          Download PDF
-        </a>
-        <Chip onClick={() => goToChat(`Help me edit the terms of the ${contract.brand} contract`)}>Edit terms ↗</Chip>
+        <Chip onClick={() => setIsModalOpen(true)}>View</Chip>
+        {/* Only offered while a PDF matching the current terms exists — a terms
+            edit clears pdf_path, so a stale PDF is never linkable. */}
+        {contract.pdf_path && (
+          <ChipLink href={`${API_BASE_URL}/api/contracts/${contract._id}/pdf`}>Download PDF</ChipLink>
+        )}
         <Chip onClick={handleToggleStatus} disabled={isSubmitting}>
           {toggleLabel}
         </Chip>
@@ -67,6 +65,9 @@ export function ContractCard({ contract, onChange }: Props) {
           error convention EventItem already established ahead of feature 25's unified
           error-styling pass. */}
       {error && <div className="mt-1.5 text-[11px] text-text-secondary">{error}</div>}
+      {isModalOpen && (
+        <ContractModal contract={contract} onClose={() => setIsModalOpen(false)} onChange={() => onChange?.()} />
+      )}
     </div>
   );
 }

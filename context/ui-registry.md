@@ -398,3 +398,92 @@ Last updated: 2026-08-23
 The dashed border (`border-dashed`) is a new motif — no other container in the app uses it — chosen deliberately to read as a drop-zone/upload affordance since there's no existing "file upload" pattern to match and no design-HTML mock for this panel (same situation `ContractCard`/`ScriptCard` were already in). Any future upload control should reuse this dashed-border treatment rather than inventing a third variant. The native `<input type="file">` is styled via Tailwind's `file:` pseudo-element classes rather than a custom-styled trigger button + hidden input, since the plan didn't call for a bespoke drag-and-drop widget — the browser's own file picker is used, only re-skinned.
 
 **2026-09-01 — `<select>` reconciled to `ui-tokens.md`'s documented Input spec (feature 25).** Was `px-2 py-1.5` with no focus state; now `px-3 py-2 focus:border-pink-mid`, matching `SettingsPage`'s `<input type="time">` exactly. This was the one concrete UI gap found during feature 25's audit — no other component's select existed to reconcile against when this was first flagged (feature 21), and none has been added since, so this closes that gap rather than deferring it further.
+
+---
+
+### Modal
+
+File: client/src/components/common/Modal.tsx
+Last updated: 2026-11-12
+
+| Property         | Class                                                              |
+| ---------------- | ------------------------------------------------------------------- |
+| Background       | scrim: `bg-backdrop/40` · panel: `bg-surface`                       |
+| Border            | `border-[0.5px] border-border` (panel); `border-b-[0.5px]` header / `border-t-[0.5px]` footer dividers |
+| Border radius     | `rounded-lg` (panel) · `rounded-md` (close button)                  |
+| Text — primary    | `text-text-primary` (title, 13px medium)                            |
+| Text — secondary  | `text-text-secondary` (close icon default)                          |
+| Spacing           | `p-4` scrim · `px-4 py-3` header/footer · `px-4 py-3.5` body · `gap-1.5` footer actions |
+| Hover state       | close button: `hover:bg-surface-secondary hover:text-text-primary` (same as Topbar icon buttons) |
+| Shadow            | `shadow-shell`                                                       |
+| Accent usage      | none                                                                 |
+
+**Pattern notes:**
+The one content-modal primitive — scripts and contracts each compose their own body/footer inside it; do not build a per-panel overlay. Sits at `z-50`, one level under `ConfirmDialog`'s `z-[60]`, so a destructive confirm opened from inside a modal still stacks on top. Shares `ConfirmDialog`'s scrim and its `isBusy` rule: Escape, backdrop click and the close button are all ignored while a save is in flight. Rendered conditionally by its parent (open == mounted). Panel is `max-h-[85vh]` with a scrolling body so header/footer stay pinned. Footer layout convention: a left-pushed (`mr-auto`) plain-secondary-text hint explaining a disabled action, then secondary `<Chip>`s, then the primary `bg-pink` Save button last.
+
+---
+
+### ScriptModal
+
+File: client/src/components/scripts/ScriptModal.tsx
+Last updated: 2026-11-12
+
+| Property         | Class                                                              |
+| ---------------- | ------------------------------------------------------------------- |
+| Background       | inputs: `bg-surface`                                                 |
+| Border            | `border-[0.5px] border-border` → `focus:border-pink-mid`            |
+| Border radius     | `rounded-md`                                                         |
+| Text — primary    | `text-text-primary` (field labels 11px medium; input text `text-xs`) |
+| Text — secondary  | `text-text-secondary` (read-only values, `leading-[1.65]`, `whitespace-pre-line`; hint/error lines 11px) |
+| Spacing           | `mb-3` between fields · `mb-1` label-to-field · `px-3 py-2` inputs  |
+| Hover state       | Save: `hover:opacity-85`; chips use the standard `Chip` hover        |
+| Shadow            | none                                                                 |
+| Accent usage      | Save button: `bg-pink` white text (canonical primary button)         |
+
+**Pattern notes:**
+The input/textarea class string matches `ui-tokens.md`'s Input spec exactly (same as `SettingsPage`'s time input). View and Edit share one component (`mode` prop), so read-only values and editable fields line up. Manual Save reuses the existing `PUT /api/scripts/:id`. "Edit with AI" is disabled while there are unsaved changes, with a visible secondary-text reason beside it (per `ui-rules.md`'s disabled-controls rule — no tooltip), because the chat hand-off carries the saved script, not the form state.
+
+---
+
+### ContractModal
+
+File: client/src/components/contracts/ContractModal.tsx
+Last updated: 2026-11-12
+
+| Property         | Class                                                              |
+| ---------------- | ------------------------------------------------------------------- |
+| Background       | inputs: `bg-surface` · "Edited by you" badge: `bg-info-bg`          |
+| Border            | `border-[0.5px] border-border` → `focus:border-pink-mid` (inputs)   |
+| Border radius     | `rounded-md` (inputs, Save) · `rounded-full` (badge, chips)         |
+| Text — primary    | `text-text-primary` (field labels 11px medium)                       |
+| Text — secondary  | `text-text-secondary` (deal summary, grounding note, "From your documents"/"Not on file" markers, hints, errors) |
+| Spacing           | `mb-3` between fields · `mb-1.5` between deliverable rows · `gap-1.5` row inputs |
+| Hover state       | Save: `hover:opacity-85`; chips standard                             |
+| Shadow            | none                                                                 |
+| Accent usage      | "Edited by you" badge: `bg-info-bg text-info` `px-1.75 py-0.5 text-[10px] font-normal rounded-full` (neutral info pill — DM pink/green stays reserved); Save: `bg-pink` |
+
+**Pattern notes:**
+Per-field provenance marker: a hand-edited field shows the info badge and never also claims to be grounded ("edited wins"); an untouched field shows plain-secondary "From your documents" or "Not on file". Two separate actions on purpose — Save (terms only) and Save as PDF (disabled while terms are unsaved, with a visible hint) — and Save as PDF does not auto-download: the Download link just appears once `pdf_path` is set.
+
+---
+
+### ChipLink
+
+File: client/src/components/common/ChipLink.tsx
+Last updated: 2026-11-12
+
+| Property         | Class                                                              |
+| ---------------- | ------------------------------------------------------------------- |
+| Background       | transparent → `bg-pink-light` on hover                              |
+| Border            | `border border-border` → `hover:border-pink-mid`                    |
+| Border radius     | `rounded-full`                                                       |
+| Text — secondary  | `text-text-secondary` → `hover:text-pink`                           |
+| Spacing           | `px-2.75 py-1 text-[11px]`                                           |
+| Shadow / Accent   | none / pink on hover                                                 |
+
+**Pattern notes:**
+`Chip`'s visual treatment on a real `<a>` (needed so `Content-Disposition: attachment` triggers a download). Extracted on the third chip-styled-anchor occurrence — the threshold `ContractCard`'s earlier note set — replacing its inline `DOWNLOAD_LINK_CLASSNAME` literal. Has no `disabled:*` classes (an anchor can't be disabled) — render it conditionally instead, as both call sites do when no current PDF exists.
+
+---
+
+**2026-11-12 — feature 28 changes to existing cards.** `ScriptCard`: the single "Edit ✎" chip that jumped to chat was replaced by **View** and **Edit ✎** chips that open `ScriptModal` (carousel gets neither); chat editing is now reached only through the modal's "Edit with AI". `ContractCard`: the "Edit terms ↗" chat-prefill chip is removed; a **View** chip opens `ContractModal`; "Download PDF" is now a `ChipLink` rendered only when `contract.pdf_path` is non-null (a terms edit clears it, so a stale PDF is never linkable). The status toggle chip and badge are unchanged.

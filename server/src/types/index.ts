@@ -229,6 +229,8 @@ export type ContractTerms = {
   revisions: string | null;
 };
 
+export type ContractTermKey = keyof ContractTerms;
+
 export type ContractStatus = "draft" | "sent";
 
 export type ContractDoc = {
@@ -236,8 +238,15 @@ export type ContractDoc = {
   brand: string;
   deal_summary: string;
   terms: ContractTerms;
-  pdf_path: string;
+  // null = no PDF matches the current terms (a fresh draft, or terms edited since
+  // the last render) — the structured terms are the source of truth, the PDF is
+  // presentation rendered on demand (feature 28).
+  pdf_path: string | null;
+  // The original draft's grounding; says nothing about fields in edited_fields.
   sources: string[];
+  // Top-level ContractTerms keys she has hand-edited. Optional: contracts drafted
+  // before feature 28 never had it.
+  edited_fields?: ContractTermKey[];
   status: ContractStatus;
   created_at: Date;
 };

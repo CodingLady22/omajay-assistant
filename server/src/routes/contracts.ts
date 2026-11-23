@@ -1,7 +1,15 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { draftContract, getContractPdf, getStoredContracts, setContractStatus } from "@/agents/contracts-agent";
+import {
+  contractTermsSchema,
+  draftContract,
+  generateContractPdf,
+  getContractPdf,
+  getStoredContracts,
+  setContractStatus,
+  updateContractTerms,
+} from "@/agents/contracts-agent";
 import { logger } from "@/lib/logger";
 
 const router = Router();
@@ -59,12 +67,42 @@ router.post("/:id/status", async (req: Request, res: Response) => {
   }
 });
 
+// Terms only — never renders a PDF (that's the separate POST /:id/pdf below).
+router.put("/:id", async (req: Request, res: Response) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const terms = contractTermsSchema.parse(req.body);
+    const contract = await updateContractTerms(id, terms);
+    if (!contract) {
+      return res.status(404).json({ success: false, error: "Contract not found" });
+    }
+    return res.json({ success: true, data: contract });
+  } catch (error) {
+    logger.error("routes/contracts", "Failed to save contract terms", error);
+    return res.status(500).json({ success: false, error: "Failed to save contract" });
+  }
+});
+
+router.post("/:id/pdf", async (req: Request, res: Response) => {
+  try {
+    const { id } = idParamSchema.parse(req.params);
+    const contract = await generateContractPdf(id);
+    if (!contract) {
+      return res.status(404).json({ success: false, error: "Contract not found" });
+    }
+    return res.json({ success: true, data: contract });
+  } catch (error) {
+    logger.error("routes/contracts", "Failed to generate contract PDF", error);
+    return res.status(500).json({ success: false, error: "Couldn't generate the PDF — save your changes and try again." });
+  }
+});
+
 router.get("/:id/pdf", async (req: Request, res: Response) => {
   try {
     const { id } = idParamSchema.parse(req.params);
     const pdf = await getContractPdf(id);
     if (!pdf) {
-      return res.status(404).json({ success: false, error: "Contract not found" });
+      return res.status(404).json({ success: false, error: "No PDF available for this contract" });
     }
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${pdf.filename}"`);

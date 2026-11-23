@@ -99,6 +99,8 @@ export type ContractTerms = {
   revisions: string | null;
 };
 
+export type ContractTermKey = keyof ContractTerms;
+
 // Mirrors server/src/types/index.ts's `ContractDoc` (the `contracts`
 // collection schema) as it arrives over JSON — _id/created_at as strings.
 export type Contract = {
@@ -106,8 +108,12 @@ export type Contract = {
   brand: string;
   deal_summary: string;
   terms: ContractTerms;
-  pdf_path: string;
+  // null = no PDF matches the current terms (fresh draft, or terms edited since
+  // the last render) — mirrors server/src/types/index.ts, feature 28.
+  pdf_path: string | null;
+  // The original draft's grounding — says nothing about fields in edited_fields.
   sources: string[];
+  edited_fields?: ContractTermKey[];
   status: ContractStatus;
   created_at: string;
 };

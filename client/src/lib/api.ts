@@ -4,6 +4,7 @@ import type {
   CalendarEvent,
   Contract,
   ContractStatus,
+  ContractTerms,
   DocType,
   DocumentSummary,
   Script,
@@ -127,6 +128,18 @@ export async function setContractStatus(id: string, status: ContractStatus): Pro
     method: "POST",
     body: JSON.stringify({ status }),
   });
+}
+
+// Terms only — never renders a PDF. See generateContractPdf for that.
+export async function saveContractTerms(id: string, terms: ContractTerms): Promise<ApiResponse<Contract>> {
+  return request(`/api/contracts/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(terms),
+  });
+}
+
+export async function generateContractPdf(id: string): Promise<ApiResponse<Contract>> {
+  return request(`/api/contracts/${id}/pdf`, { method: "POST" });
 }
 
 export async function getDocuments(): Promise<ApiResponse<DocumentSummary[]>> {

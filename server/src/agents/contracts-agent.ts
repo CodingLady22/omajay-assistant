@@ -1,14 +1,14 @@
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { collections } from "@/db/collections";
-import { downloadPdf, uploadPdf } from "@/db/gridfs";
+import { deletePdf, downloadPdf, uploadPdf } from "@/db/gridfs";
 import { llm } from "@/lib/llm";
 import { logger } from "@/lib/logger";
 import { extractJson } from "@/lib/utils";
 import { retrieveContext } from "@/rag/retrieve";
 import { renderContractPdf } from "@/services/pdf";
 import type { AgentState } from "@/agents/state";
-import type { ContractDoc, ContractStatus, ContractTerms } from "@/types";
+import type { ContractDoc, ContractStatus, ContractTermKey, ContractTerms } from "@/types";
 
 const RETRIEVAL_K = 6;
 
@@ -110,16 +110,17 @@ export async function draftContract(brand: string, dealSummary: string): Promise
   }
 
   const terms = await draftTerms(brand, dealSummary, retrieval.chunks);
-  const pdfBuffer = await renderContractPdf({ brand, dealSummary, terms });
-  const pdfFileId = await uploadPdf(`${brand}-${Date.now()}.pdf`, pdfBuffer);
 
+  // No PDF yet on purpose (feature 28): the terms are the source of truth and
+  // she may edit them before committing to a PDF via generateContractPdf.
   const now = new Date();
   const doc: ContractDoc = {
     brand,
     deal_summary: dealSummary,
     terms,
-    pdf_path: pdfFileId,
+    pdf_path: null,
     sources: retrieval.sources,
+    edited_fields: [],
     status: "draft",
     created_at: now,
   };
@@ -132,11 +133,122 @@ export async function getStoredContracts(): Promise<ContractDoc[]> {
   return collections.contracts().find({}).sort({ created_at: -1 }).toArray();
 }
 
+// null covers both "no such contract" and "no current PDF" — a stale PDF is
+// never served because editing terms clears pdf_path (see updateContractTerms).
 export async function getContractPdf(contractId: string): Promise<{ buffer: Buffer; filename: string } | null> {
   const contract = await collections.contracts().findOne({ _id: new ObjectId(contractId) });
-  if (!contract) return null;
+  if (!contract?.pdf_path) return null;
   const buffer = await downloadPdf(contract.pdf_path);
   return { buffer, filename: `${contract.brand}-contract.pdf` };
+}
+
+// --- Manual terms edit + on-demand PDF (feature 28) ---
+
+// Exported so routes/contracts.ts validates a manual edit against the exact
+// shape the draft LLM output is held to — one schema, not a second that can
+// drift (the generation-vs-save mismatch feature 27 already hit once).
+export { contractTermsSchema };
+
+function emptyToNull(value: string | null): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+}
+
+// A cleared form field arrives as "" — stored as null so "not on file" stays
+// one representation. Blank deliverable rows are dropped.
+function normalizeTerms(terms: ContractTerms): ContractTerms {
+  return {
+    deliverables: terms.deliverables
+      .map((deliverable) => ({ name: deliverable.name.trim(), rate: emptyToNull(deliverable.rate) }))
+      .filter((deliverable) => deliverable.name !== ""),
+    totalFee: emptyToNull(terms.totalFee),
+    paymentTerms: emptyToNull(terms.paymentTerms),
+    usageRights: emptyToNull(terms.usageRights),
+    exclusivity: emptyToNull(terms.exclusivity),
+    timeline: emptyToNull(terms.timeline),
+    revisions: emptyToNull(terms.revisions),
+  };
+}
+
+const TERM_KEYS: ContractTermKey[] = [
+  "deliverables",
+  "totalFee",
+  "paymentTerms",
+  "usageRights",
+  "exclusivity",
+  "timeline",
+  "revisions",
+];
+
+function changedTermKeys(before: ContractTerms, after: ContractTerms): ContractTermKey[] {
+  return TERM_KEYS.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+}
+
+async function deletePdfQuietly(fileId: string): Promise<void> {
+  await deletePdf(fileId).catch((error: unknown) => {
+    logger.error("agents/contracts-agent", "Failed to delete contract PDF from GridFS", error);
+  });
+}
+
+// Terms only — never renders a PDF. A save that changes nothing leaves the
+// stored PDF alone; one that changes anything invalidates it, so a PDF that
+// doesn't match the current terms can never be downloaded. edited_fields is
+// diffed here server-side (never trusted from the client) and is a running
+// union: an edited field stays marked as no longer grounded in `sources`.
+export async function updateContractTerms(id: string, incoming: ContractTerms): Promise<ContractDoc | null> {
+  const existing = await collections.contracts().findOne({ _id: new ObjectId(id) });
+  if (!existing) return null;
+
+  const terms = normalizeTerms(incoming);
+  const changed = changedTermKeys(existing.terms, terms);
+  if (changed.length === 0) return existing;
+
+  const editedFields = [...new Set([...(existing.edited_fields ?? []), ...changed])];
+  const updated = await collections
+    .contracts()
+    .findOneAndUpdate(
+      { _id: existing._id },
+      { $set: { terms, edited_fields: editedFields, pdf_path: null } },
+      { returnDocument: "after" }
+    );
+
+  if (existing.pdf_path) {
+    await deletePdfQuietly(existing.pdf_path);
+  }
+  return updated ?? null;
+}
+
+// Renders from the STORED terms (not form state), so the PDF is always exactly
+// what is saved. The final write is conditional on the terms being unchanged
+// since they were read — if she edits mid-render, the new file is discarded
+// rather than attached to terms it doesn't match.
+export async function generateContractPdf(id: string): Promise<ContractDoc | null> {
+  const contract = await collections.contracts().findOne({ _id: new ObjectId(id) });
+  if (!contract) return null;
+
+  const pdfBuffer = await renderContractPdf({
+    brand: contract.brand,
+    dealSummary: contract.deal_summary,
+    terms: contract.terms,
+  });
+  const pdfFileId = await uploadPdf(`${contract.brand}-${Date.now()}.pdf`, pdfBuffer);
+
+  const updated = await collections
+    .contracts()
+    .findOneAndUpdate(
+      { _id: contract._id, terms: contract.terms },
+      { $set: { pdf_path: pdfFileId } },
+      { returnDocument: "after" }
+    );
+
+  if (!updated) {
+    await deletePdfQuietly(pdfFileId);
+    throw new Error("Contract terms changed while the PDF was rendering");
+  }
+  if (contract.pdf_path) {
+    await deletePdfQuietly(contract.pdf_path);
+  }
+  return updated;
 }
 
 // Reversible on purpose (draft <-> sent) — same feature-23 /architect
@@ -176,7 +288,7 @@ export async function contractsAgent(state: AgentState): Promise<Partial<AgentSt
     }
 
     return {
-      response: `Drafted a contract for ${extraction.brand} — grounded in your rate card and past deals. Head to the Contracts tab to review and download the PDF.`,
+      response: `Drafted a contract for ${extraction.brand} — grounded in your rate card and past deals. Open it from the Contracts tab to review and edit the terms, then save it as a PDF when it's ready to download.`,
     };
   } catch (error) {
     logger.error("agents/contracts-agent", "Failed to draft contract", error);

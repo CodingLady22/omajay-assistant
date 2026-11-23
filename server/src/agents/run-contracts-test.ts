@@ -1,4 +1,11 @@
-import { draftContract, getStoredContracts } from "@/agents/contracts-agent";
+import {
+  draftContract,
+  generateContractPdf,
+  getContractPdf,
+  getStoredContracts,
+  setContractStatus,
+  updateContractTerms,
+} from "@/agents/contracts-agent";
 import { downloadPdf, deletePdf } from "@/db/gridfs";
 import { collections } from "@/db/collections";
 import { closeDatabaseConnection, connectToDatabase } from "@/db/client";
@@ -32,6 +39,11 @@ async function testGroundedDraft(): Promise<void> {
   const { terms, sources, pdf_path, _id } = result.contract;
 
   try {
+    if (pdf_path !== null || (result.contract.edited_fields ?? []).length !== 0) {
+      throw new Error("Expected a fresh draft to have pdf_path null and no edited_fields (feature 28)");
+    }
+    logger.info("agents/run-contracts-test", "VERIFIED: a fresh draft has no PDF and no edited fields");
+
     if (!sources.includes("contract-velour.md")) {
       throw new Error(`Expected retrieval sources to include "contract-velour.md", got ${JSON.stringify(sources)}`);
     }
@@ -43,21 +55,76 @@ async function testGroundedDraft(): Promise<void> {
     assertContains("exclusivity", terms.exclusivity, "None");
     assertContains("timeline", terms.timeline, "3 weeks");
 
-    const pdfBuffer = await downloadPdf(pdf_path);
-    if (pdfBuffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
-      throw new Error("Stored GridFS file is not a valid PDF (missing %PDF- header)");
-    }
-    logger.info("agents/run-contracts-test", `VERIFIED: PDF stored in GridFS, ${pdfBuffer.length} bytes`);
+    if (!_id) throw new Error("Drafted contract has no _id");
+    const id = _id.toString();
 
     const stored = await getStoredContracts();
-    if (!stored.some((contract) => contract._id?.toString() === _id?.toString())) {
+    if (!stored.some((contract) => contract._id?.toString() === id)) {
       throw new Error("Drafted contract not found via getStoredContracts()");
     }
     logger.info("agents/run-contracts-test", "VERIFIED: contract readable back via getStoredContracts()");
+
+    if ((await getContractPdf(id)) !== null) {
+      throw new Error("Expected getContractPdf to return null while no PDF exists");
+    }
+
+    // --- Save as PDF renders from the stored terms ---
+    const withPdf = await generateContractPdf(id);
+    if (!withPdf?.pdf_path) throw new Error("generateContractPdf did not set pdf_path");
+    const firstPdfId = withPdf.pdf_path;
+    const pdfBuffer = await downloadPdf(firstPdfId);
+    if (pdfBuffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+      throw new Error("Stored GridFS file is not a valid PDF (missing %PDF- header)");
+    }
+    logger.info("agents/run-contracts-test", `VERIFIED: Save as PDF stored a valid PDF, ${pdfBuffer.length} bytes`);
+
+    // --- An unchanged re-save keeps the PDF and marks nothing edited ---
+    const unchanged = await updateContractTerms(id, terms);
+    if (unchanged?.pdf_path !== firstPdfId || (unchanged.edited_fields ?? []).length !== 0) {
+      throw new Error("An unchanged terms save must keep the PDF and mark nothing edited");
+    }
+    logger.info("agents/run-contracts-test", "VERIFIED: unchanged re-save keeps the PDF, edited_fields stays empty");
+
+    // --- A real edit invalidates the PDF, marks only that field, leaves status alone ---
+    await setContractStatus(id, "sent");
+    const edited = await updateContractTerms(id, { ...terms, totalFee: "  $7,000  " });
+    if (!edited) throw new Error("updateContractTerms returned null for an existing contract");
+    if (edited.pdf_path !== null) throw new Error("Editing terms must clear pdf_path");
+    if (edited.terms.totalFee !== "$7,000") throw new Error(`Expected trimmed totalFee, got "${edited.terms.totalFee}"`);
+    if (JSON.stringify(edited.edited_fields) !== JSON.stringify(["totalFee"])) {
+      throw new Error(`Expected edited_fields ["totalFee"], got ${JSON.stringify(edited.edited_fields)}`);
+    }
+    if (edited.status !== "sent") throw new Error("Editing terms must not reset status");
+    if ((await getContractPdf(id)) !== null) throw new Error("A stale PDF is still downloadable after an edit");
+    const staleFileGone = await downloadPdf(firstPdfId).then(
+      () => false,
+      () => true
+    );
+    if (!staleFileGone) throw new Error("The stale GridFS file was not deleted after an edit");
+    logger.info(
+      "agents/run-contracts-test",
+      "VERIFIED: edit cleared pdf_path, deleted the stale file, marked only totalFee, left status sent"
+    );
+
+    // --- Empty string normalizes to null; edited_fields is a running union ---
+    const cleared = await updateContractTerms(id, { ...edited.terms, exclusivity: "" });
+    if (cleared?.terms.exclusivity !== null) throw new Error("An empty string must normalize to null");
+    if (JSON.stringify(cleared.edited_fields) !== JSON.stringify(["totalFee", "exclusivity"])) {
+      throw new Error(`Expected a running union, got ${JSON.stringify(cleared.edited_fields)}`);
+    }
+    logger.info("agents/run-contracts-test", "VERIFIED: empty string -> null, edited_fields is a running union");
+
+    // --- Save as PDF again reflects the edited terms ---
+    const regenerated = await generateContractPdf(id);
+    if (!regenerated?.pdf_path) throw new Error("Regenerating the PDF did not set pdf_path");
+    logger.info("agents/run-contracts-test", "VERIFIED: Save as PDF after edits produces a fresh current PDF");
   } finally {
-    await deletePdf(pdf_path).catch((error: unknown) => {
-      logger.error("agents/run-contracts-test", "Failed to clean up GridFS file", error);
-    });
+    const latest = _id ? await collections.contracts().findOne({ _id }) : null;
+    if (latest?.pdf_path) {
+      await deletePdf(latest.pdf_path).catch((error: unknown) => {
+        logger.error("agents/run-contracts-test", "Failed to clean up GridFS file", error);
+      });
+    }
     if (_id) {
       await collections.contracts().deleteOne({ _id });
     }
