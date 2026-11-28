@@ -83,6 +83,9 @@ export function ChatPanel() {
   const [editingScript, setEditingScript] = useState<Script | null>(() => extractEditScript(location.state) ?? null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  // Set when Save gets a 409. Kept apart from editError, which each new message
+  // clears: this session's copy is out of date and must never be savable again.
+  const [outdatedMessage, setOutdatedMessage] = useState<string | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hadLocationStateRef = useRef(
@@ -149,7 +152,9 @@ export function ChatPanel() {
     if (!editingScript?._id) return;
     setIsSavingEdit(true);
     setEditError(null);
-    const result = await saveScript(editingScript._id, toScriptDraft(editingScript));
+    // The version this session opened on: revisions change the working copy's
+    // text, never its version (see mergeDraft).
+    const result = await saveScript(editingScript._id, toScriptDraft(editingScript), editingScript.version ?? 0);
     setIsSavingEdit(false);
     if (result.success) {
       const savedTitle = editingScript.title;
@@ -158,6 +163,8 @@ export function ChatPanel() {
         ...prev,
         { id: crypto.randomUUID(), role: "ai", text: `Saved — "${savedTitle}" is updated in your library. ✨` },
       ]);
+    } else if (result.status === 409) {
+      setOutdatedMessage(result.error);
     } else {
       setEditError(result.error);
     }
@@ -166,6 +173,7 @@ export function ChatPanel() {
   function handleDiscardEdit(): void {
     setEditingScript(null);
     setEditError(null);
+    setOutdatedMessage(null);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -214,7 +222,8 @@ export function ChatPanel() {
             onSave={() => void handleSaveEdit()}
             onDiscard={handleDiscardEdit}
             busy={isSavingEdit || isTyping}
-            error={editError}
+            isOutdated={outdatedMessage !== null}
+            error={outdatedMessage ?? editError}
           />
         ) : (
           showChips && <QuickChips onSelect={(text) => void handleSend(text)} />

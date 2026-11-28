@@ -101,6 +101,9 @@ type ScriptCommon = {
   title: string;
   trend_id?: ObjectId;
   hashtags: string[];
+  // Optimistic-concurrency counter (db/versioning.ts), bumped by each saved
+  // edit. Optional: scripts stored before it existed have none, which is 0.
+  version?: number;
   status: ScriptStatus;
   created_at: Date;
 };

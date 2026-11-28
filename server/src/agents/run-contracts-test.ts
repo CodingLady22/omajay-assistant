@@ -1,6 +1,5 @@
 import { Collection, ObjectId } from "mongodb";
 import {
-  ContractConflictError,
   draftContract,
   generateContractPdf,
   getContractPdf,
@@ -10,6 +9,7 @@ import {
 } from "@/agents/contracts-agent";
 import { downloadPdf, deletePdf } from "@/db/gridfs";
 import { collections } from "@/db/collections";
+import { VersionConflictError } from "@/db/versioning";
 import { closeDatabaseConnection, connectToDatabase, getDb } from "@/db/client";
 import { logger } from "@/lib/logger";
 
@@ -56,7 +56,7 @@ async function assertNoOrphans(id: ObjectId, label: string): Promise<void> {
 function countConflicts(results: PromiseSettledResult<unknown>[], label: string): number {
   const rejected = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   for (const result of rejected) {
-    if (!(result.reason instanceof ContractConflictError)) {
+    if (!(result.reason instanceof VersionConflictError)) {
       throw new Error(`${label}: unexpected failure: ${String(result.reason)}`);
     }
   }
@@ -70,7 +70,7 @@ async function currentVersion(_id: ObjectId): Promise<number> {
 async function expectConflict(attempt: Promise<unknown>, label: string): Promise<void> {
   const outcome = await attempt.then(
     () => "succeeded",
-    (error: unknown) => (error instanceof ContractConflictError ? "conflict" : String(error))
+    (error: unknown) => (error instanceof VersionConflictError ? "conflict" : String(error))
   );
   if (outcome !== "conflict") throw new Error(`${label}: expected a conflict, got ${outcome}`);
 }

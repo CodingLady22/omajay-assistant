@@ -38,6 +38,10 @@ export function ScriptModal({ script, mode, onClose, onSaved, onEditWithAi }: Pr
   // changing the `script` prop never moves it; only a successful save does.
   const [baseline, setBaseline] = useState<ScriptDraft>(() => normalizeScriptDraft(script));
   const [draft, setDraft] = useState<ScriptDraft>(baseline);
+  // The version that snapshot belongs to — what a save is checked against.
+  const [openedVersion] = useState(() => script.version ?? 0);
+  // Set by a 409 and never cleared: nothing from this form may be written now.
+  const [isOutdated, setIsOutdated] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,7 +85,7 @@ export function ScriptModal({ script, mode, onClose, onSaved, onEditWithAi }: Pr
     setError(null);
     // Same PUT /api/scripts/:id the chat-edit Save uses — one save route and
     // one zod schema, whichever UI triggers it.
-    const result = await saveScript(script._id, next);
+    const result = await saveScript(script._id, next, openedVersion);
     // Always reset, success or failure (see ScriptCard.handleToggleStatus).
     setIsSubmitting(false);
     if (result.success) {
@@ -92,6 +96,11 @@ export function ScriptModal({ script, mode, onClose, onSaved, onEditWithAi }: Pr
       onClose();
     } else {
       setError(result.error);
+      if (result.status === 409) {
+        setIsOutdated(true);
+        // Refresh the list behind the modal, so reopening shows the latest.
+        onSaved();
+      }
     }
   }
 
@@ -104,7 +113,7 @@ export function ScriptModal({ script, mode, onClose, onSaved, onEditWithAi }: Pr
       ) : (
         isDirty && <span className="mr-auto text-[11px] text-text-secondary">Save before editing with AI.</span>
       )}
-      <Chip onClick={onEditWithAi} disabled={isSubmitting || isDirty}>
+      <Chip onClick={onEditWithAi} disabled={isSubmitting || isDirty || isOutdated}>
         Edit with AI ✦
       </Chip>
       <Chip onClick={onClose} disabled={isSubmitting}>
@@ -113,7 +122,7 @@ export function ScriptModal({ script, mode, onClose, onSaved, onEditWithAi }: Pr
       <button
         type="button"
         onClick={handleSave}
-        disabled={isSubmitting || !isDirty}
+        disabled={isSubmitting || !isDirty || isOutdated}
         className="rounded-md bg-pink px-3 py-1.5 text-[11px] text-white transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
       >
         Save

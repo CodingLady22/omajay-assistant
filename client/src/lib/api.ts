@@ -97,10 +97,11 @@ export async function reviseScript(
   });
 }
 
-export async function saveScript(id: string, draft: ScriptDraft): Promise<ApiResponse<Script>> {
+// `version` is the one the editor opened on; the server answers 409 if it's stale.
+export async function saveScript(id: string, draft: ScriptDraft, version: number): Promise<ApiResponse<Script>> {
   return request(`/api/scripts/${id}`, {
     method: "PUT",
-    body: JSON.stringify(draft),
+    body: JSON.stringify({ version, draft }),
   });
 }
 

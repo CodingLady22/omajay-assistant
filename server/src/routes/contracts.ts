@@ -2,7 +2,6 @@ import { Router } from "express";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import {
-  ContractConflictError,
   contractTermsSchema,
   draftContract,
   generateContractPdf,
@@ -30,11 +29,7 @@ const versionSchema = z.number().int().min(0);
 const saveTermsSchema = z.object({ version: versionSchema, terms: contractTermsSchema });
 const pdfBodySchema = z.object({ version: versionSchema });
 
-// A version conflict is a 409; everything else follows the shared rules.
 function sendError(res: Response, error: unknown, logMessage: string, fallback: string): Response {
-  if (error instanceof ContractConflictError) {
-    return res.status(409).json({ success: false, error: error.message });
-  }
   return sendRouteError(res, error, "routes/contracts", logMessage, fallback);
 }
 

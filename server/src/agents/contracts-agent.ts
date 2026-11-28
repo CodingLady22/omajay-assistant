@@ -1,8 +1,9 @@
 import { ObjectId } from "mongodb";
-import type { Filter, WithId } from "mongodb";
+import type { WithId } from "mongodb";
 import { z } from "zod";
 import { collections } from "@/db/collections";
 import { deletePdf, downloadPdf, uploadPdf } from "@/db/gridfs";
+import { assertVersion, versionFilter, VersionConflictError } from "@/db/versioning";
 import { llm } from "@/lib/llm";
 import { logger } from "@/lib/logger";
 import { extractJson } from "@/lib/utils";
@@ -196,29 +197,6 @@ async function deletePdfQuietly(fileId: string): Promise<void> {
   });
 }
 
-// Thrown when the contract is no longer at the version the caller was working
-// from. Nothing was stored; routes map it to 409.
-export class ContractConflictError extends Error {
-  constructor() {
-    super("This was changed elsewhere — reopen to see the latest version");
-    this.name = "ContractConflictError";
-  }
-}
-
-// A contract with no `version` field is at version 0.
-function versionOf(contract: ContractDoc): number {
-  return contract.version ?? 0;
-}
-
-// Matches the contract only while its version is still the one that was read.
-// A missing field counts as version 0, so contracts stored before `version`
-// existed need no migration ($inc creates it at 1 on their first write).
-function versionFilter(contract: WithId<ContractDoc>): Filter<ContractDoc> {
-  const version = versionOf(contract);
-  if (version !== 0) return { _id: contract._id, version };
-  return { _id: contract._id, $or: [{ version: 0 }, { version: { $exists: false } }] };
-}
-
 // Terms only — never renders a PDF. A save that changes nothing leaves the
 // stored PDF alone; one that changes anything invalidates it, so a PDF that
 // doesn't match the current terms can never be downloaded. edited_fields is
@@ -235,7 +213,7 @@ export async function updateContractTerms(
 ): Promise<ContractDoc | null> {
   const existing = await collections.contracts().findOne({ _id: new ObjectId(id) });
   if (!existing) return null;
-  if (versionOf(existing) !== expectedVersion) throw new ContractConflictError();
+  assertVersion(existing, expectedVersion);
 
   const terms = normalizeTerms(incoming);
   // Both sides normalized: stray whitespace or key order in an older stored
@@ -252,7 +230,7 @@ export async function updateContractTerms(
       { returnDocument: "after" }
     );
 
-  if (!updated) throw new ContractConflictError();
+  if (!updated) throw new VersionConflictError();
   // Only after winning: `existing.pdf_path` is exactly the file this write
   // replaced, because no other versioned write happened in between.
   if (existing.pdf_path) {
@@ -292,7 +270,7 @@ async function attachPdf(contract: WithId<ContractDoc>, pdfFileId: string): Prom
         { $set: { pdf_path: pdfFileId }, $inc: { version: 1 } },
         { returnDocument: "after" }
       );
-    if (!updated) throw new ContractConflictError();
+    if (!updated) throw new VersionConflictError();
     return updated;
   } catch (error) {
     await discardUpload(contract._id, pdfFileId);
@@ -306,7 +284,7 @@ async function attachPdf(contract: WithId<ContractDoc>, pdfFileId: string): Prom
 export async function generateContractPdf(id: string, expectedVersion: number): Promise<ContractDoc | null> {
   const contract = await collections.contracts().findOne({ _id: new ObjectId(id) });
   if (!contract) return null;
-  if (versionOf(contract) !== expectedVersion) throw new ContractConflictError();
+  assertVersion(contract, expectedVersion);
 
   const pdfBuffer = await renderContractPdf({
     brand: contract.brand,

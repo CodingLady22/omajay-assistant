@@ -28,6 +28,8 @@ type ScriptCommon = {
   title: string;
   trend_id?: string;
   hashtags: string[];
+  // Sent back with a save so an out-of-date editor is refused. Absent == 0.
+  version?: number;
   status: ScriptStatus;
   created_at: string;
 };

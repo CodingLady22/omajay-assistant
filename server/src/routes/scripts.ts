@@ -32,6 +32,8 @@ const reviseBodySchema = z.object({
   currentDraft: draftSchema,
   instruction: z.string().min(1),
 });
+// `version` is the one the editor opened on (0 for a script that has none).
+const saveBodySchema = z.object({ version: z.number().int().min(0), draft: draftSchema });
 
 router.get("/", async (_req: Request, res: Response) => {
   try {
@@ -84,8 +86,8 @@ router.post("/:id/revise", async (req: Request, res: Response) => {
 router.put("/:id", async (req: Request, res: Response) => {
   try {
     const { id } = parseRequest(idParamSchema, req.params);
-    const draft = parseRequest(draftSchema, req.body);
-    const script = await updateScript(id, draft);
+    const { version, draft } = parseRequest(saveBodySchema, req.body);
+    const script = await updateScript(id, draft, version);
     if (!script) {
       return res.status(404).json({ success: false, error: "Script not found" });
     }

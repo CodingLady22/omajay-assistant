@@ -3,10 +3,12 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { confirmProposedEvent, discardProposedEvent, getCalendarView } from "@/agents/calendar-agent";
 import { logger } from "@/lib/logger";
+import { sendRouteError } from "@/lib/routeErrors";
+import { objectIdSchema, parseRequest } from "@/lib/validation";
 
 const router = Router();
 
-const eventIdSchema = z.object({ eventId: z.string().min(1) });
+const eventIdSchema = z.object({ eventId: objectIdSchema });
 
 router.get("/", async (_req: Request, res: Response) => {
   try {
@@ -20,23 +22,21 @@ router.get("/", async (_req: Request, res: Response) => {
 
 router.post("/confirm", async (req: Request, res: Response) => {
   try {
-    const { eventId } = eventIdSchema.parse(req.body);
+    const { eventId } = parseRequest(eventIdSchema, req.body);
     const event = await confirmProposedEvent(eventId);
     return res.json({ success: true, data: event });
   } catch (error) {
-    logger.error("routes/calendar", "Failed to confirm proposed event", error);
-    return res.status(500).json({ success: false, error: "Failed to confirm event" });
+    return sendRouteError(res, error, "routes/calendar", "Failed to confirm proposed event", "Failed to confirm event");
   }
 });
 
 router.post("/discard", async (req: Request, res: Response) => {
   try {
-    const { eventId } = eventIdSchema.parse(req.body);
+    const { eventId } = parseRequest(eventIdSchema, req.body);
     await discardProposedEvent(eventId);
     return res.json({ success: true, data: null });
   } catch (error) {
-    logger.error("routes/calendar", "Failed to discard proposed event", error);
-    return res.status(500).json({ success: false, error: "Failed to discard event" });
+    return sendRouteError(res, error, "routes/calendar", "Failed to discard proposed event", "Failed to discard event");
   }
 });
 

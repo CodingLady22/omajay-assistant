@@ -65,7 +65,7 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 │   │   ├── chat.ts                    → POST /api/chat — main agent entry
 │   │   ├── whatsapp.ts                → WhatsApp webhook (verify + receive)
 │   │   ├── trends.ts                  → GET /api/trends
-│   │   ├── scripts.ts                 → GET/POST /api/scripts
+│   │   ├── scripts.ts                 → GET /api/scripts, POST /:id/status, POST /:id/revise, PUT /api/scripts/:id ({ version, draft })
 │   │   ├── calendar.ts                → GET /api/calendar, POST /api/calendar/propose
 │   │   ├── dms.ts                     → GET /api/dms, POST /api/dms/draft-reply
 │   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts, PUT /api/contracts/:id ({ version, terms }), POST /api/contracts/:id/pdf ({ version }, render), GET /api/contracts/:id/pdf
@@ -108,7 +108,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 │   │   ├── collections.ts             → Typed collection accessors
 │   │   ├── indexes.ts                 → Index setup incl. vector index
 │   │   ├── profile.ts                 → getProfile() — shared across trends-agent, content-agent, jobs/*
-│   │   └── gridfs.ts                  → GridFS upload/download/delete for contract PDFs
+│   │   ├── gridfs.ts                  → GridFS upload/download/delete for contract PDFs
+│   │   └── versioning.ts              → Shared version check + conflict error for contracts and scripts
 │   │
 │   ├── lib/
 │   │   ├── llm.ts                     → LLM client (Gemini for now) — single source of model config
@@ -349,6 +350,7 @@ Generated content. A discriminated union on `kind` — each kind carries only th
 | trend_id   | ObjectId | Optional — source trend. Not wired until a structured trend reference travels with a chat request (deferred at feature 11) |
 | hashtags   | string[] | Always present, independent of kind                                          |
 | status     | string   | "draft" \| "posted"                                                          |
+| version    | number   | Optimistic-concurrency counter, as on `contracts` (`db/versioning.ts`). A save that changes the text sends the version its editor (modal or chat session) opened on; a mismatch is a 409. Absent on older scripts, which counts as 0. Status changes and no-edit saves don't touch it |
 | created_at | Date     |                                                                               |
 
 Kind-specific fields:
@@ -448,7 +450,7 @@ Same purpose as in the job-getter project — track each agent invocation and lo
 
 Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id, or `null` when no PDF matches the current terms. Since feature 28 the PDF is presentation, not data: the structured `terms` are the source of truth, drafting no longer renders a PDF, and one is rendered only by the explicit "Save as PDF" action (`POST /api/contracts/:id/pdf`). Editing terms invalidates it (nulls `pdf_path`, deletes the GridFS file). The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`, which 404s when none exists. Both writes carry the `version` the editor opened on, so an out-of-date editor gets a 409 even when nothing overlapped in time. A superseded file is deleted only after the write that replaced it has won the `version` check, and an upload whose attach loses or errors is removed (kept, and logged, only if the contract can't be confirmed detached from it). The one accepted orphan is a failed delete of an old file, which is logged with its id.
 
-**Request errors (contracts and scripts routes):** parse params and body with `parseRequest` (`lib/validation.ts`) and answer through `sendRouteError` (`lib/routeErrors.ts`): bad input or id → 400, anything else → 500. A bare `ZodError` is deliberately a 500, because agents zod-parse LLM output too. Failures before a route runs (malformed JSON, oversized body) go to `middleware/errorHandler.ts`, so no response is ever Express's HTML error page.
+**Request errors (every route):** parse params and body with `parseRequest` (`lib/validation.ts`) and answer through `sendRouteError` (`lib/routeErrors.ts`): bad input or id → 400, version conflict → 409, anything else → 500. A bare `ZodError` is deliberately a 500, because agents zod-parse LLM output too. Failures before a route runs (malformed JSON, oversized body) go to `middleware/errorHandler.ts`, so no response is ever Express's HTML error page.
 
 ---
 
