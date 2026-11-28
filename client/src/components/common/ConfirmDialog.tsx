@@ -33,6 +33,9 @@ export function ConfirmDialog({
       onClick={() => !isSubmitting && onCancel()}
     >
       <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-full max-w-[360px] rounded-lg border-[0.5px] border-border bg-surface p-4 shadow-shell"
         onClick={(event) => event.stopPropagation()}
       >

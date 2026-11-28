@@ -247,6 +247,10 @@ export type ContractDoc = {
   // Top-level ContractTerms keys she has hand-edited. Optional: contracts drafted
   // before feature 28 never had it.
   edited_fields?: ContractTermKey[];
+  // Optimistic-concurrency counter: terms saves and PDF generation write only
+  // if it still matches what they read, then increment it. Optional: contracts
+  // drafted before it existed have none, which counts as 0.
+  version?: number;
   status: ContractStatus;
   created_at: Date;
 };

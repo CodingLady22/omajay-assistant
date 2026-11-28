@@ -58,7 +58,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 ├── server/                            → Node.js + Express backend
 │   ├── index.ts                       → Express app entry, route mounting
 │   ├── middleware/
-│   │   └── requireAuth.ts             → Gates /api/* on a valid session cookie (feature 26)
+│   │   ├── requireAuth.ts             → Gates /api/* on a valid session cookie (feature 26)
+│   │   └── errorHandler.ts            → App-wide JSON error handler, mounted last (feature 28)
 │   ├── routes/
 │   │   ├── auth.ts                    → POST /api/auth/login, /logout, GET /status — unauthenticated
 │   │   ├── chat.ts                    → POST /api/chat — main agent entry
@@ -67,7 +68,7 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 │   │   ├── scripts.ts                 → GET/POST /api/scripts
 │   │   ├── calendar.ts                → GET /api/calendar, POST /api/calendar/propose
 │   │   ├── dms.ts                     → GET /api/dms, POST /api/dms/draft-reply
-│   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts, PUT /api/contracts/:id (terms), POST /api/contracts/:id/pdf (render), GET /api/contracts/:id/pdf
+│   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts, PUT /api/contracts/:id ({ version, terms }), POST /api/contracts/:id/pdf ({ version }, render), GET /api/contracts/:id/pdf
 │   │   ├── documents.ts               → GET/POST /api/documents, DELETE /api/documents/:source
 │   │   └── settings.ts                → GET/POST /api/settings — briefing time, reminders, connected-accounts status
 │   │
@@ -114,6 +115,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 │   │   ├── logger.ts                  → Structured logging
 │   │   ├── env.ts                     → zod-validated env loading
 │   │   ├── session.ts                 → Session cookie create/verify + password check (feature 26)
+│   │   ├── validation.ts              → parseRequest + objectIdSchema; a bad request is a 400 (feature 28)
+│   │   ├── routeErrors.ts             → Shared route catch-block response (feature 28)
 │   │   └── utils.ts                   → Shared helpers + constants
 │   │
 │   └── types/
@@ -126,7 +129,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
     │   ├── App.tsx                     → Router + layout
     │   ├── index.css                  → Tailwind v4 @theme tokens
     │   ├── lib/
-    │   │   └── api.ts                  → fetch wrapper for REST API
+    │   │   ├── api.ts                  → fetch wrapper for REST API
+    │   │   └── normalize.ts            → Canonical form of editable terms/scripts, for dirty checks (feature 28)
     │   ├── components/
     │   │   ├── layout/
     │   │   │   ├── Sidebar.tsx
@@ -415,6 +419,7 @@ Drafted contracts.
 | pdf_path    | string \| null | GridFS file id (bucket `contract_pdfs`), or `null` when no PDF matches the current terms (a new draft has none; a terms edit clears it — feature 28) |
 | sources     | string[] | `documents.source` filenames that grounded the *original* draft — not a claim about hand-edited fields |
 | edited_fields | string[] | Top-level `ContractTerms` keys she has hand-edited since the draft (feature 28). Server-computed by diffing, never trusted from the client. An edited field is no longer grounded; absent/empty on a never-edited or pre-feature-28 contract |
+| version     | number   | Optimistic-concurrency counter. A terms save and a PDF generation write only if it still matches what they read, then increment it; the loser gets a 409 and discards any file it uploaded. Absent on older contracts, which counts as 0. Status changes don't touch it |
 | status      | string   | "draft" \| "sent"                      |
 | created_at  | Date     |                                        |
 
@@ -441,7 +446,9 @@ Same purpose as in the job-getter project — track each agent invocation and lo
 
 ## File Storage — Contract PDFs
 
-Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id, or `null` when no PDF matches the current terms. Since feature 28 the PDF is presentation, not data: the structured `terms` are the source of truth, drafting no longer renders a PDF, and one is rendered only by the explicit "Save as PDF" action (`POST /api/contracts/:id/pdf`). Editing terms invalidates it (nulls `pdf_path`, deletes the GridFS file). The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`, which 404s when none exists.
+Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id, or `null` when no PDF matches the current terms. Since feature 28 the PDF is presentation, not data: the structured `terms` are the source of truth, drafting no longer renders a PDF, and one is rendered only by the explicit "Save as PDF" action (`POST /api/contracts/:id/pdf`). Editing terms invalidates it (nulls `pdf_path`, deletes the GridFS file). The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`, which 404s when none exists. Both writes carry the `version` the editor opened on, so an out-of-date editor gets a 409 even when nothing overlapped in time. A superseded file is deleted only after the write that replaced it has won the `version` check, and an upload whose attach loses or errors is removed (kept, and logged, only if the contract can't be confirmed detached from it). The one accepted orphan is a failed delete of an old file, which is logged with its id.
+
+**Request errors (contracts and scripts routes):** parse params and body with `parseRequest` (`lib/validation.ts`) and answer through `sendRouteError` (`lib/routeErrors.ts`): bad input or id → 400, anything else → 500. A bare `ZodError` is deliberately a 500, because agents zod-parse LLM output too. Failures before a route runs (malformed JSON, oversized body) go to `middleware/errorHandler.ts`, so no response is ever Express's HTML error page.
 
 ---
 

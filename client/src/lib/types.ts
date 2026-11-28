@@ -114,6 +114,8 @@ export type Contract = {
   // The original draft's grounding — says nothing about fields in edited_fields.
   sources: string[];
   edited_fields?: ContractTermKey[];
+  // Sent back with a save so an out-of-date editor is refused. Absent == 0.
+  version?: number;
   status: ContractStatus;
   created_at: string;
 };

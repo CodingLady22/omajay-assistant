@@ -1,0 +1,19 @@
+import type { Response } from "express";
+import { logger } from "@/lib/logger";
+import { RequestValidationError } from "@/lib/validation";
+
+// The one catch-block response: a bad request is a 400 with a readable reason;
+// anything else is a real server failure, logged and answered with `fallback`.
+export function sendRouteError(
+  res: Response,
+  error: unknown,
+  context: string,
+  logMessage: string,
+  fallback: string
+): Response {
+  if (error instanceof RequestValidationError) {
+    return res.status(400).json({ success: false, error: error.message });
+  }
+  logger.error(context, logMessage, error);
+  return res.status(500).json({ success: false, error: fallback });
+}

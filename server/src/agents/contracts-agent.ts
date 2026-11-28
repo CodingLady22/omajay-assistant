@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import type { Filter, WithId } from "mongodb";
 import { z } from "zod";
 import { collections } from "@/db/collections";
 import { deletePdf, downloadPdf, uploadPdf } from "@/db/gridfs";
@@ -109,7 +110,8 @@ export async function draftContract(brand: string, dealSummary: string): Promise
     return retrieval;
   }
 
-  const terms = await draftTerms(brand, dealSummary, retrieval.chunks);
+  // Normalized on the way in, so stored terms have one shape from the start.
+  const terms = normalizeTerms(await draftTerms(brand, dealSummary, retrieval.chunks));
 
   // No PDF yet on purpose (feature 28): the terms are the source of truth and
   // she may edit them before committing to a PDF via generateContractPdf.
@@ -121,6 +123,7 @@ export async function draftContract(brand: string, dealSummary: string): Promise
     pdf_path: null,
     sources: retrieval.sources,
     edited_fields: [],
+    version: 0,
     status: "draft",
     created_at: now,
   };
@@ -184,10 +187,36 @@ function changedTermKeys(before: ContractTerms, after: ContractTerms): ContractT
   return TERM_KEYS.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
 }
 
+// A failed delete leaves an orphaned file behind. It never fails the request;
+// the id is logged so it can be removed later (periodic GridFS cleanup is a
+// deferred follow-up, see progress-tracker.md).
 async function deletePdfQuietly(fileId: string): Promise<void> {
   await deletePdf(fileId).catch((error: unknown) => {
-    logger.error("agents/contracts-agent", "Failed to delete contract PDF from GridFS", error);
+    logger.error("agents/contracts-agent", `Orphaned contract PDF — GridFS delete failed for file ${fileId}`, error);
   });
+}
+
+// Thrown when the contract is no longer at the version the caller was working
+// from. Nothing was stored; routes map it to 409.
+export class ContractConflictError extends Error {
+  constructor() {
+    super("This was changed elsewhere — reopen to see the latest version");
+    this.name = "ContractConflictError";
+  }
+}
+
+// A contract with no `version` field is at version 0.
+function versionOf(contract: ContractDoc): number {
+  return contract.version ?? 0;
+}
+
+// Matches the contract only while its version is still the one that was read.
+// A missing field counts as version 0, so contracts stored before `version`
+// existed need no migration ($inc creates it at 1 on their first write).
+function versionFilter(contract: WithId<ContractDoc>): Filter<ContractDoc> {
+  const version = versionOf(contract);
+  if (version !== 0) return { _id: contract._id, version };
+  return { _id: contract._id, $or: [{ version: 0 }, { version: { $exists: false } }] };
 }
 
 // Terms only — never renders a PDF. A save that changes nothing leaves the
@@ -195,36 +224,89 @@ async function deletePdfQuietly(fileId: string): Promise<void> {
 // doesn't match the current terms can never be downloaded. edited_fields is
 // diffed here server-side (never trusted from the client) and is a running
 // union: an edited field stays marked as no longer grounded in `sources`.
-export async function updateContractTerms(id: string, incoming: ContractTerms): Promise<ContractDoc | null> {
+// `expectedVersion` is what the editor was opened on: if the contract has moved
+// on, the save is refused even when nothing overlapped in time, so an
+// out-of-date form can't replace newer terms. The write itself is filtered on
+// that same version, which covers requests that do overlap.
+export async function updateContractTerms(
+  id: string,
+  incoming: ContractTerms,
+  expectedVersion: number
+): Promise<ContractDoc | null> {
   const existing = await collections.contracts().findOne({ _id: new ObjectId(id) });
   if (!existing) return null;
+  if (versionOf(existing) !== expectedVersion) throw new ContractConflictError();
 
   const terms = normalizeTerms(incoming);
-  const changed = changedTermKeys(existing.terms, terms);
+  // Both sides normalized: stray whitespace or key order in an older stored
+  // document must not count as her having edited a field.
+  const changed = changedTermKeys(normalizeTerms(existing.terms), terms);
   if (changed.length === 0) return existing;
 
   const editedFields = [...new Set([...(existing.edited_fields ?? []), ...changed])];
   const updated = await collections
     .contracts()
     .findOneAndUpdate(
-      { _id: existing._id },
-      { $set: { terms, edited_fields: editedFields, pdf_path: null } },
+      versionFilter(existing),
+      { $set: { terms, edited_fields: editedFields, pdf_path: null }, $inc: { version: 1 } },
       { returnDocument: "after" }
     );
 
+  if (!updated) throw new ContractConflictError();
+  // Only after winning: `existing.pdf_path` is exactly the file this write
+  // replaced, because no other versioned write happened in between.
   if (existing.pdf_path) {
     await deletePdfQuietly(existing.pdf_path);
   }
-  return updated ?? null;
+  return updated;
+}
+
+// An errored write may still have been applied (the reply got lost), so the
+// contract is detached from the file BEFORE it is deleted; otherwise it could
+// be left pointing at nothing. If even the detach fails, the file is kept and
+// logged: an orphan is harmless, a dangling pdf_path is not.
+async function discardUpload(contractId: ObjectId, pdfFileId: string): Promise<void> {
+  try {
+    await collections
+      .contracts()
+      .updateOne({ _id: contractId, pdf_path: pdfFileId }, { $set: { pdf_path: null }, $inc: { version: 1 } });
+  } catch (error) {
+    logger.error(
+      "agents/contracts-agent",
+      `Possible orphaned contract PDF — couldn't confirm file ${pdfFileId} is unreferenced, so it was kept`,
+      error
+    );
+    return;
+  }
+  await deletePdfQuietly(pdfFileId);
+}
+
+// Points the contract at a freshly uploaded file. Any failure from here on
+// removes that upload, whether the write lost the version check or errored.
+async function attachPdf(contract: WithId<ContractDoc>, pdfFileId: string): Promise<ContractDoc> {
+  try {
+    const updated = await collections
+      .contracts()
+      .findOneAndUpdate(
+        versionFilter(contract),
+        { $set: { pdf_path: pdfFileId }, $inc: { version: 1 } },
+        { returnDocument: "after" }
+      );
+    if (!updated) throw new ContractConflictError();
+    return updated;
+  } catch (error) {
+    await discardUpload(contract._id, pdfFileId);
+    throw error;
+  }
 }
 
 // Renders from the STORED terms (not form state), so the PDF is always exactly
-// what is saved. The final write is conditional on the terms being unchanged
-// since they were read — if she edits mid-render, the new file is discarded
-// rather than attached to terms it doesn't match.
-export async function generateContractPdf(id: string): Promise<ContractDoc | null> {
+// what is saved. If anything else wrote to the contract since it was read (a
+// terms edit, or another PDF request), this one loses and discards its upload.
+export async function generateContractPdf(id: string, expectedVersion: number): Promise<ContractDoc | null> {
   const contract = await collections.contracts().findOne({ _id: new ObjectId(id) });
   if (!contract) return null;
+  if (versionOf(contract) !== expectedVersion) throw new ContractConflictError();
 
   const pdfBuffer = await renderContractPdf({
     brand: contract.brand,
@@ -233,18 +315,7 @@ export async function generateContractPdf(id: string): Promise<ContractDoc | nul
   });
   const pdfFileId = await uploadPdf(`${contract.brand}-${Date.now()}.pdf`, pdfBuffer);
 
-  const updated = await collections
-    .contracts()
-    .findOneAndUpdate(
-      { _id: contract._id, terms: contract.terms },
-      { $set: { pdf_path: pdfFileId } },
-      { returnDocument: "after" }
-    );
-
-  if (!updated) {
-    await deletePdfQuietly(pdfFileId);
-    throw new Error("Contract terms changed while the PDF was rendering");
-  }
+  const updated = await attachPdf(contract, pdfFileId);
   if (contract.pdf_path) {
     await deletePdfQuietly(contract.pdf_path);
   }
