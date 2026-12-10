@@ -111,6 +111,8 @@ export function ChatPanel() {
   async function handleSend(text: string): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed) return;
+    // An outdated session can't be saved, so it must not take more revisions.
+    if (outdatedMessage !== null) return;
 
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", text: trimmed }]);
     setShowChips(false);
@@ -233,16 +235,23 @@ export function ChatPanel() {
             ref={textareaRef}
             rows={1}
             value={input}
-            placeholder={editingScript ? "Tell me what to change…" : "Ask me anything…"}
+            placeholder={
+              outdatedMessage !== null
+                ? "Reopen the script to continue"
+                : editingScript
+                  ? "Tell me what to change…"
+                  : "Ask me anything…"
+            }
+            disabled={outdatedMessage !== null}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={handleKeyDown}
             onInput={handleInput}
-            className="min-h-9 max-h-22.5 flex-1 resize-none rounded-md border border-border bg-surface px-3 py-2 text-[13px] leading-normal text-text-primary outline-none focus:border-pink-mid"
+            className="min-h-9 max-h-22.5 flex-1 resize-none rounded-md disabled:cursor-not-allowed disabled:opacity-60 border border-border bg-surface px-3 py-2 text-[13px] leading-normal text-text-primary outline-none focus:border-pink-mid"
           />
           <button
             type="button"
             onClick={() => void handleSend(input)}
-            disabled={isTyping || isSavingEdit}
+            disabled={isTyping || isSavingEdit || outdatedMessage !== null}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-pink text-white transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
             aria-label="Send message"
           >

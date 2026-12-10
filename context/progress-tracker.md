@@ -381,3 +381,8 @@ _Add notes here as the build progresses — workarounds, patterns, anything that
   - **400s everywhere:** auth, calendar, chat, documents and settings use `parseRequest`/`sendRouteError`; a multipart body the upload parser rejects is a 400. Calendar's `eventId` must be a valid id. A well-formed but unknown calendar event id is still a 500 (not-found handling unchanged).
   - **New test:** `npm run scripts:test` (scripted model replies for the shape/retry cases; version check against the database).
   - **Deferred:** browser Back or a page refresh still discards unsaved modal edits without asking. A `beforeunload` guard (plus a router blocker for Back) could cover it later.
+- **2026-12-10 — three review minors fixed, one deferred.**
+  - **Chat edit session after a 409:** the textarea, Send button and Enter are disabled and the placeholder reads "Reopen the script to continue" until Discard ends the session. The banner keeps the "changed elsewhere" message.
+  - **Calendar not-found:** a well-formed but unknown (or already confirmed/discarded) event id on confirm/discard is now a 404 via a new `NotFoundError` handled in `sendRouteError`. Replaces the earlier "still a 500" note above.
+  - **Banner comment:** the error-style comment in `ScriptEditBanner.tsx` now matches the text-primary error line.
+  - **Deferred:** the list-body join only handles a list of strings. A list of objects (e.g. `[{text: "..."}]`) isn't joined; it gets the one revision retry and may still fail. Handle it if Gemini is seen returning that shape.

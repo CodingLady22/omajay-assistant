@@ -16,7 +16,9 @@ export function ScriptEditBanner({ title, onSave, onDiscard, busy, isOutdated, e
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate text-xs font-medium text-text-primary">Editing: {title}</div>
-          <div className="text-[11px] text-text-secondary">Tell me what to change — I'll revise it each turn.</div>
+          <div className="text-[11px] text-text-secondary">
+            {isOutdated ? "Reopen the script to continue." : "Tell me what to change — I'll revise it each turn."}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <button
@@ -32,8 +34,8 @@ export function ScriptEditBanner({ title, onSave, onDiscard, busy, isOutdated, e
           </Chip>
         </div>
       </div>
-      {/* No dedicated error/danger token exists yet — matches the plain-secondary-text
-          error convention EventItem/ScriptCard/ContractCard already established. */}
+      {/* No dedicated error/danger token exists yet — plain text-primary, matching the
+          modal footers' error line (role="alert", text-[11px]). */}
       {error && (
         <div role="alert" className="mt-1.5 text-[11px] text-text-primary">
           {error}
