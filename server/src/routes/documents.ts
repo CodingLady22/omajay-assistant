@@ -3,6 +3,8 @@ import type { Request, Response } from "express";
 import multer from "multer";
 import { z } from "zod";
 import { logger } from "@/lib/logger";
+import { sendRouteError } from "@/lib/routeErrors";
+import { parseRequest, RequestValidationError } from "@/lib/validation";
 import { EmptyExtractionError, extractText } from "@/rag/parse";
 import { ingestDocument, listDocuments, removeDocument } from "@/rag/ingest";
 
@@ -49,13 +51,16 @@ const upload = multer({
 function runUploadMiddleware(req: Request, res: Response): Promise<void> {
   return new Promise((resolve, reject) => {
     upload.single("file")(req, res, (error: unknown) => {
-      if (error) reject(error);
-      else resolve();
+      if (!error) resolve();
+      else if (error instanceof multer.MulterError || error instanceof UnsupportedFileTypeError) reject(error);
+      // With in-memory storage, what's left is the multipart parser refusing
+      // the body (no boundary, truncated form): the request's fault.
+      else reject(new RequestValidationError("Invalid request — the upload is not valid multipart form data"));
     });
   });
 }
 
-const docTypeSchema = z.enum(["rate_card", "contract"]);
+const uploadBodySchema = z.object({ doc_type: z.enum(["rate_card", "contract"]) });
 const sourceParamSchema = z.object({ source: z.string().min(1) });
 
 router.get("/", async (_req: Request, res: Response) => {
@@ -75,7 +80,7 @@ router.post("/upload", async (req: Request, res: Response) => {
     if (!req.file) {
       return res.status(400).json({ success: false, error: "No file uploaded" });
     }
-    const docType = docTypeSchema.parse(req.body.doc_type);
+    const { doc_type: docType } = parseRequest(uploadBodySchema, req.body);
 
     const text = await extractText(req.file.buffer, req.file.originalname);
     const chunkCount = await ingestDocument(docType, req.file.originalname, text);
@@ -92,23 +97,21 @@ router.post("/upload", async (req: Request, res: Response) => {
           : `Upload failed: ${error.message}`;
       return res.status(400).json({ success: false, error: message });
     }
-    logger.error("routes/documents", "Failed to upload document", error);
-    return res.status(500).json({ success: false, error: "Failed to upload document" });
+    return sendRouteError(res, error, "routes/documents", "Failed to upload document", "Failed to upload document");
   }
 });
 
 router.delete("/:source", async (req: Request, res: Response) => {
   try {
     // req.params.source is already URL-decoded by Express — no manual decode needed.
-    const { source } = sourceParamSchema.parse(req.params);
+    const { source } = parseRequest(sourceParamSchema, req.params);
     const deletedCount = await removeDocument(source);
     if (deletedCount === 0) {
       return res.status(404).json({ success: false, error: "Document not found" });
     }
     return res.json({ success: true, data: { deletedCount } });
   } catch (error) {
-    logger.error("routes/documents", "Failed to delete document", error);
-    return res.status(500).json({ success: false, error: "Failed to delete document" });
+    return sendRouteError(res, error, "routes/documents", "Failed to delete document", "Failed to delete document");
   }
 });
 

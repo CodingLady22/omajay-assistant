@@ -4,6 +4,7 @@ import type {
   CalendarEvent,
   Contract,
   ContractStatus,
+  ContractTerms,
   DocType,
   DocumentSummary,
   Script,
@@ -15,7 +16,9 @@ import type {
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 
-export type ApiResponse<T> = { success: true; data: T } | { success: false; error: string };
+// `status` is the HTTP status of a failed request (absent if the server couldn't
+// be reached) — lets a caller treat a 409 differently from a passing failure.
+export type ApiResponse<T> = { success: true; data: T } | { success: false; error: string; status?: number };
 
 // Set once by App.tsx so an expired/invalid session (any 401 from a gated
 // route) can flip the app back to the login page, instead of every panel
@@ -38,7 +41,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<ApiResponse
     if (res.status === 401) unauthorizedHandler?.();
     // res.json() returns `any`; the assertion is unavoidable here — every route
     // returns the same { success, data? | error? } wrapper validated by zod server-side.
-    return (await res.json()) as ApiResponse<T>;
+    const body = (await res.json()) as ApiResponse<T>;
+    return body.success ? body : { ...body, status: res.status };
   } catch (error) {
     console.error("[lib/api]", error);
     return { success: false, error: "Couldn't reach the server — try again in a moment." };
@@ -93,10 +97,11 @@ export async function reviseScript(
   });
 }
 
-export async function saveScript(id: string, draft: ScriptDraft): Promise<ApiResponse<Script>> {
+// `version` is the one the editor opened on; the server answers 409 if it's stale.
+export async function saveScript(id: string, draft: ScriptDraft, version: number): Promise<ApiResponse<Script>> {
   return request(`/api/scripts/${id}`, {
     method: "PUT",
-    body: JSON.stringify(draft),
+    body: JSON.stringify({ version, draft }),
   });
 }
 
@@ -127,6 +132,23 @@ export async function setContractStatus(id: string, status: ContractStatus): Pro
     method: "POST",
     body: JSON.stringify({ status }),
   });
+}
+
+// Terms only — never renders a PDF. See generateContractPdf for that. Both take
+// the version the caller is looking at; the server answers 409 if it's stale.
+export async function saveContractTerms(
+  id: string,
+  terms: ContractTerms,
+  version: number
+): Promise<ApiResponse<Contract>> {
+  return request(`/api/contracts/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ version, terms }),
+  });
+}
+
+export async function generateContractPdf(id: string, version: number): Promise<ApiResponse<Contract>> {
+  return request(`/api/contracts/${id}/pdf`, { method: "POST", body: JSON.stringify({ version }) });
 }
 
 export async function getDocuments(): Promise<ApiResponse<DocumentSummary[]>> {

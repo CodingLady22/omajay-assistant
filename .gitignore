@@ -6,3 +6,4 @@ service-account-key.json
 !.vscode/extensions.json
 .idea
 .DS_Store
+.claude/settings.local.json

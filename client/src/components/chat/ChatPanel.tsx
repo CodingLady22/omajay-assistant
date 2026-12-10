@@ -83,6 +83,9 @@ export function ChatPanel() {
   const [editingScript, setEditingScript] = useState<Script | null>(() => extractEditScript(location.state) ?? null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  // Set when Save gets a 409. Kept apart from editError, which each new message
+  // clears: this session's copy is out of date and must never be savable again.
+  const [outdatedMessage, setOutdatedMessage] = useState<string | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hadLocationStateRef = useRef(
@@ -108,6 +111,8 @@ export function ChatPanel() {
   async function handleSend(text: string): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed) return;
+    // An outdated session can't be saved, so it must not take more revisions.
+    if (outdatedMessage !== null) return;
 
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "user", text: trimmed }]);
     setShowChips(false);
@@ -149,7 +154,9 @@ export function ChatPanel() {
     if (!editingScript?._id) return;
     setIsSavingEdit(true);
     setEditError(null);
-    const result = await saveScript(editingScript._id, toScriptDraft(editingScript));
+    // The version this session opened on: revisions change the working copy's
+    // text, never its version (see mergeDraft).
+    const result = await saveScript(editingScript._id, toScriptDraft(editingScript), editingScript.version ?? 0);
     setIsSavingEdit(false);
     if (result.success) {
       const savedTitle = editingScript.title;
@@ -158,6 +165,8 @@ export function ChatPanel() {
         ...prev,
         { id: crypto.randomUUID(), role: "ai", text: `Saved — "${savedTitle}" is updated in your library. ✨` },
       ]);
+    } else if (result.status === 409) {
+      setOutdatedMessage(result.error);
     } else {
       setEditError(result.error);
     }
@@ -166,6 +175,7 @@ export function ChatPanel() {
   function handleDiscardEdit(): void {
     setEditingScript(null);
     setEditError(null);
+    setOutdatedMessage(null);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -214,7 +224,8 @@ export function ChatPanel() {
             onSave={() => void handleSaveEdit()}
             onDiscard={handleDiscardEdit}
             busy={isSavingEdit || isTyping}
-            error={editError}
+            isOutdated={outdatedMessage !== null}
+            error={outdatedMessage ?? editError}
           />
         ) : (
           showChips && <QuickChips onSelect={(text) => void handleSend(text)} />
@@ -224,16 +235,23 @@ export function ChatPanel() {
             ref={textareaRef}
             rows={1}
             value={input}
-            placeholder={editingScript ? "Tell me what to change…" : "Ask me anything…"}
+            placeholder={
+              outdatedMessage !== null
+                ? "Reopen the script to continue"
+                : editingScript
+                  ? "Tell me what to change…"
+                  : "Ask me anything…"
+            }
+            disabled={outdatedMessage !== null}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={handleKeyDown}
             onInput={handleInput}
-            className="min-h-9 max-h-22.5 flex-1 resize-none rounded-md border border-border bg-surface px-3 py-2 text-[13px] leading-normal text-text-primary outline-none focus:border-pink-mid"
+            className="min-h-9 max-h-22.5 flex-1 resize-none rounded-md disabled:cursor-not-allowed disabled:opacity-60 border border-border bg-surface px-3 py-2 text-[13px] leading-normal text-text-primary outline-none focus:border-pink-mid"
           />
           <button
             type="button"
             onClick={() => void handleSend(input)}
-            disabled={isTyping || isSavingEdit}
+            disabled={isTyping || isSavingEdit || outdatedMessage !== null}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-pink text-white transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
             aria-label="Send message"
           >

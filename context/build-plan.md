@@ -408,6 +408,29 @@ Set up the project shell.
 
 ---
 
+## Phase 12 — View/Edit Modals
+
+### 28 Scripts + Contracts View/Edit Modals
+
+**Added 2026-11-12, developer-requested — new scope, not part of the original plan.** Clicking Edit on a script jumped to the chat window, where she couldn't see the full item she was editing; contracts had no in-place edit at all (terms could only be changed by re-drafting). This feature adds in-place view/edit modals to both panels and makes contract PDFs an explicit, on-demand artifact instead of something rendered at draft time.
+
+**Logic + UI:**
+
+- **One reusable `Modal` shell** (`client/src/components/common/Modal.tsx`) — backdrop (`bg-backdrop/40`), close button, Escape-to-dismiss, scrollable body. Both panels compose their contents inside it; no per-panel modal. `ConfirmDialog` stays as-is for destructive confirms.
+- **Scripts:** `ScriptCard` gets **View** (read-only modal) and **Edit** (editable fields) chips; the old "Edit ✎ jumps straight to chat" chip is **replaced**, not kept alongside. Inside the Edit modal: (a) manual edit + Save, which reuses the **existing `PUT /api/scripts/:id`** and its zod body schema (no second save route); (b) **"Edit with AI"** closes the modal and hands off to feature 27's in-chat edit flow (`navigate("/", { state: { editScript } })`). Reel and caption only — carousel gets neither button.
+- **Contracts:** `ContractCard` gets a **View** chip only (no separate Edit button, no "Edit with AI" — freehand AI-reshaping of legal-ish terms is deliberately out of scope). The modal shows the full contract with terms editable inline, and two distinct actions: **Save** (terms to Mongo only, no PDF) and **Save as PDF** (renders from the *stored* terms via the existing `renderContractPdf` + GridFS path; does **not** auto-download — it makes the Download link appear/activate).
+- **New routes:** `PUT /api/contracts/:id` (save terms; reuses the draft terms zod schema, empty string → `null`) and `POST /api/contracts/:id/pdf` (render + store). `GET /api/contracts/:id/pdf` unchanged, but 404s when no PDF exists.
+- **Stale-PDF invalidation:** `contracts.pdf_path` becomes nullable. A new draft no longer renders a PDF (`pdf_path: null`). A terms save that actually changes terms sets `pdf_path` to `null` and deletes the GridFS file, so a PDF that doesn't match the current terms can never be downloaded. An unchanged re-save keeps the PDF. Existing contracts keep their already-rendered PDFs until their terms are edited.
+- **Terms vs. status:** independent. Terms are editable in any status and editing never resets `status`; "has a current PDF" is simply `pdf_path != null`; `sent` stays a separate manual mark.
+- **Grounding honesty:** new `edited_fields: string[]` (top-level `ContractTerms` keys; `deliverables` counts as one). The server computes it by diffing submitted vs. stored terms and unioning — not trusted from the client. An edited field drops its grounding claim (edited wins, never both); `sources` keeps meaning "the original draft was grounded in…" for the untouched fields. No revert tracking.
+- The chat contract reply and `contracts:test` are updated for the PDF no longer existing at draft time.
+
+**Not touched:** the fixed intent set, `AgentState`, the graph, and the orchestrator — both modals call REST routes directly, same disclosed boundary extension as `routes/scripts.ts` → `content-agent.ts` (feature 27).
+
+**Verify:** edit a script manually in the modal and Save (same `_id` updated through the existing route); use "Edit with AI" and confirm it lands in the locked chat-edit flow; edit a contract's terms and confirm its PDF is invalidated (Download disappears, `GET /:id/pdf` 404s, GridFS file gone), then Save as PDF and confirm the new PDF matches the edited terms; confirm an unchanged re-save keeps the PDF, editing a sent contract leaves it sent, and edited fields lose their grounded marker.
+
+---
+
 ## Feature Count
 
 | Phase                              | Features |
@@ -423,4 +446,5 @@ Set up the project shell.
 | Phase 9 — Settings + Polish         | 2        |
 | Phase 10 — Auth + Deploy Readiness  | 1        |
 | Phase 11 — Script Chat Editing      | 1        |
-| **Total**                           | **27**   |
+| Phase 12 — View/Edit Modals         | 1        |
+| **Total**                           | **28**   |

@@ -3,10 +3,12 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { getStoredScripts, reviseScript, setScriptStatus, updateScript } from "@/agents/content-agent";
 import { logger } from "@/lib/logger";
+import { sendRouteError } from "@/lib/routeErrors";
+import { objectIdSchema, parseRequest } from "@/lib/validation";
 
 const router = Router();
 
-const idParamSchema = z.object({ id: z.string().min(1) });
+const idParamSchema = z.object({ id: objectIdSchema });
 const statusBodySchema = z.object({ status: z.enum(["draft", "posted"]) });
 
 // Mirrors server/src/types/index.ts's ReelScriptDraft/CaptionScriptDraft —
@@ -30,6 +32,8 @@ const reviseBodySchema = z.object({
   currentDraft: draftSchema,
   instruction: z.string().min(1),
 });
+// `version` is the one the editor opened on (0 for a script that has none).
+const saveBodySchema = z.object({ version: z.number().int().min(0), draft: draftSchema });
 
 router.get("/", async (_req: Request, res: Response) => {
   try {
@@ -43,16 +47,15 @@ router.get("/", async (_req: Request, res: Response) => {
 
 router.post("/:id/status", async (req: Request, res: Response) => {
   try {
-    const { id } = idParamSchema.parse(req.params);
-    const { status } = statusBodySchema.parse(req.body);
+    const { id } = parseRequest(idParamSchema, req.params);
+    const { status } = parseRequest(statusBodySchema, req.body);
     const script = await setScriptStatus(id, status);
     if (!script) {
       return res.status(404).json({ success: false, error: "Script not found" });
     }
     return res.json({ success: true, data: script });
   } catch (error) {
-    logger.error("routes/scripts", "Failed to update script status", error);
-    return res.status(500).json({ success: false, error: "Failed to update script status" });
+    return sendRouteError(res, error, "routes/scripts", "Failed to update script status", "Failed to update script status");
   }
 });
 
@@ -63,15 +66,18 @@ router.post("/:id/status", async (req: Request, res: Response) => {
 // reviseScript itself, since the full working copy travels in the body.
 router.post("/:id/revise", async (req: Request, res: Response) => {
   try {
-    idParamSchema.parse(req.params);
-    const { currentDraft, instruction } = reviseBodySchema.parse(req.body);
+    parseRequest(idParamSchema, req.params);
+    const { currentDraft, instruction } = parseRequest(reviseBodySchema, req.body);
     const revised = await reviseScript(currentDraft, instruction);
     return res.json({ success: true, data: revised });
   } catch (error) {
-    logger.error("routes/scripts", "Failed to revise script", error);
-    return res
-      .status(500)
-      .json({ success: false, error: "Couldn't revise that script right now — try again in a moment." });
+    return sendRouteError(
+      res,
+      error,
+      "routes/scripts",
+      "Failed to revise script",
+      "Couldn't revise that script right now — try again in a moment."
+    );
   }
 });
 
@@ -79,16 +85,15 @@ router.post("/:id/revise", async (req: Request, res: Response) => {
 // explicit Save action, never from a typed message.
 router.put("/:id", async (req: Request, res: Response) => {
   try {
-    const { id } = idParamSchema.parse(req.params);
-    const draft = draftSchema.parse(req.body);
-    const script = await updateScript(id, draft);
+    const { id } = parseRequest(idParamSchema, req.params);
+    const { version, draft } = parseRequest(saveBodySchema, req.body);
+    const script = await updateScript(id, draft, version);
     if (!script) {
       return res.status(404).json({ success: false, error: "Script not found" });
     }
     return res.json({ success: true, data: script });
   } catch (error) {
-    logger.error("routes/scripts", "Failed to save script", error);
-    return res.status(500).json({ success: false, error: "Failed to save script" });
+    return sendRouteError(res, error, "routes/scripts", "Failed to save script", "Failed to save script");
   }
 });
 
