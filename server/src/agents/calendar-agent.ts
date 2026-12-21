@@ -4,6 +4,7 @@ import { collections } from "@/db/collections";
 import { getProfile } from "@/db/profile";
 import { llm } from "@/lib/llm";
 import { logger } from "@/lib/logger";
+import { NotFoundError } from "@/lib/notFound";
 import { extractJson } from "@/lib/utils";
 import { createEvent, listUpcomingEvents } from "@/services/google-calendar";
 import type { AgentState } from "@/agents/state";
@@ -269,7 +270,7 @@ export async function confirmProposedEvent(eventId: string): Promise<CalendarEve
       { returnDocument: "before" }
     );
   if (!claimed) {
-    throw new Error(`Proposed event ${eventId} not found`);
+    throw new NotFoundError("That proposed event no longer exists — it may already be confirmed or discarded");
   }
 
   const profile = await getProfile();
@@ -306,7 +307,7 @@ export async function confirmProposedEvent(eventId: string): Promise<CalendarEve
 export async function discardProposedEvent(eventId: string): Promise<void> {
   const result = await collections.events().deleteOne({ _id: new ObjectId(eventId), status: "proposed" });
   if (result.deletedCount === 0) {
-    throw new Error(`Proposed event ${eventId} not found`);
+    throw new NotFoundError("That proposed event no longer exists — it may already be confirmed or discarded");
   }
 }
 

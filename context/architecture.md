@@ -58,16 +58,17 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 ├── server/                            → Node.js + Express backend
 │   ├── index.ts                       → Express app entry, route mounting
 │   ├── middleware/
-│   │   └── requireAuth.ts             → Gates /api/* on a valid session cookie (feature 26)
+│   │   ├── requireAuth.ts             → Gates /api/* on a valid session cookie (feature 26)
+│   │   └── errorHandler.ts            → App-wide JSON error handler, mounted last (feature 28)
 │   ├── routes/
 │   │   ├── auth.ts                    → POST /api/auth/login, /logout, GET /status — unauthenticated
 │   │   ├── chat.ts                    → POST /api/chat — main agent entry
 │   │   ├── whatsapp.ts                → WhatsApp webhook (verify + receive)
 │   │   ├── trends.ts                  → GET /api/trends
-│   │   ├── scripts.ts                 → GET/POST /api/scripts
+│   │   ├── scripts.ts                 → GET /api/scripts, POST /:id/status, POST /:id/revise, PUT /api/scripts/:id ({ version, draft })
 │   │   ├── calendar.ts                → GET /api/calendar, POST /api/calendar/propose
 │   │   ├── dms.ts                     → GET /api/dms, POST /api/dms/draft-reply
-│   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts
+│   │   ├── contracts.ts               → POST /api/contracts/draft, GET /api/contracts, PUT /api/contracts/:id ({ version, terms }), POST /api/contracts/:id/pdf ({ version }, render), GET /api/contracts/:id/pdf
 │   │   ├── documents.ts               → GET/POST /api/documents, DELETE /api/documents/:source
 │   │   └── settings.ts                → GET/POST /api/settings — briefing time, reminders, connected-accounts status
 │   │
@@ -107,13 +108,16 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
 │   │   ├── collections.ts             → Typed collection accessors
 │   │   ├── indexes.ts                 → Index setup incl. vector index
 │   │   ├── profile.ts                 → getProfile() — shared across trends-agent, content-agent, jobs/*
-│   │   └── gridfs.ts                  → GridFS upload/download/delete for contract PDFs
+│   │   ├── gridfs.ts                  → GridFS upload/download/delete for contract PDFs
+│   │   └── versioning.ts              → Shared version check + conflict error for contracts and scripts
 │   │
 │   ├── lib/
 │   │   ├── llm.ts                     → LLM client (Gemini for now) — single source of model config
 │   │   ├── logger.ts                  → Structured logging
 │   │   ├── env.ts                     → zod-validated env loading
 │   │   ├── session.ts                 → Session cookie create/verify + password check (feature 26)
+│   │   ├── validation.ts              → parseRequest + objectIdSchema; a bad request is a 400 (feature 28)
+│   │   ├── routeErrors.ts             → Shared route catch-block response (feature 28)
 │   │   └── utils.ts                   → Shared helpers + constants
 │   │
 │   └── types/
@@ -126,7 +130,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
     │   ├── App.tsx                     → Router + layout
     │   ├── index.css                  → Tailwind v4 @theme tokens
     │   ├── lib/
-    │   │   └── api.ts                  → fetch wrapper for REST API
+    │   │   ├── api.ts                  → fetch wrapper for REST API
+    │   │   └── normalize.ts            → Canonical form of editable terms/scripts, for dirty checks (feature 28)
     │   ├── components/
     │   │   ├── layout/
     │   │   │   ├── Sidebar.tsx
@@ -151,7 +156,8 @@ Both surfaces hit the same REST endpoints. The same orchestrator runs regardless
     │   │   │   └── UploadDocumentForm.tsx
     │   │   └── common/
     │   │       ├── Chip.tsx
-    │   │       └── ConfirmDialog.tsx
+    │   │       ├── ConfirmDialog.tsx
+    │   │       └── Modal.tsx           → Reusable content-modal shell (feature 28)
     │   └── pages/
     │       ├── LoginPage.tsx           → Password gate, rendered instead of the shell when unauthenticated (feature 26)
     │       ├── ChatPage.tsx
@@ -249,9 +255,12 @@ contract clauses from MongoDB Atlas Vector Search
         ↓
 The LLM drafts the contract grounded ONLY in retrieved material
         ↓
-pdf-lib renders an editable PDF
+Saved to `contracts` collection as structured terms (no PDF yet)
         ↓
-Saved to `contracts` collection + sent to her as a WhatsApp document
+She reviews/edits terms in the Contracts modal, then "Save as PDF":
+pdf-lib renders an editable PDF from the stored terms → GridFS
+        ↓
+Downloadable from the dashboard (WhatsApp document delivery still deferred with feature 05)
 ```
 
 ---
@@ -341,6 +350,7 @@ Generated content. A discriminated union on `kind` — each kind carries only th
 | trend_id   | ObjectId | Optional — source trend. Not wired until a structured trend reference travels with a chat request (deferred at feature 11) |
 | hashtags   | string[] | Always present, independent of kind                                          |
 | status     | string   | "draft" \| "posted"                                                          |
+| version    | number   | Optimistic-concurrency counter, as on `contracts` (`db/versioning.ts`). A save that changes the text sends the version its editor (modal or chat session) opened on; a mismatch is a 409. Absent on older scripts, which counts as 0. Status changes and no-edit saves don't touch it |
 | created_at | Date     |                                                                               |
 
 Kind-specific fields:
@@ -408,8 +418,10 @@ Drafted contracts.
 | brand       | string   |                                        |
 | deal_summary| string   | What the deal is                       |
 | terms       | ContractTerms | Structured, per-field-groundable terms — see below |
-| pdf_path    | string   | GridFS file id (bucket `contract_pdfs`)|
-| sources     | string[] | `documents.source` filenames that grounded the draft |
+| pdf_path    | string \| null | GridFS file id (bucket `contract_pdfs`), or `null` when no PDF matches the current terms (a new draft has none; a terms edit clears it — feature 28) |
+| sources     | string[] | `documents.source` filenames that grounded the *original* draft — not a claim about hand-edited fields |
+| edited_fields | string[] | Top-level `ContractTerms` keys she has hand-edited since the draft (feature 28). Server-computed by diffing, never trusted from the client. An edited field is no longer grounded; absent/empty on a never-edited or pre-feature-28 contract |
+| version     | number   | Optimistic-concurrency counter. A terms save and a PDF generation write only if it still matches what they read, then increment it; the loser gets a 409 and discards any file it uploaded. Absent on older contracts, which counts as 0. Status changes don't touch it |
 | status      | string   | "draft" \| "sent"                      |
 | created_at  | Date     |                                        |
 
@@ -436,7 +448,9 @@ Same purpose as in the job-getter project — track each agent invocation and lo
 
 ## File Storage — Contract PDFs
 
-Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id. The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`.
+Contract PDFs are stored in **MongoDB GridFS** (everything in MongoDB, per project decision). `contracts.pdf_path` holds the GridFS file id, or `null` when no PDF matches the current terms. Since feature 28 the PDF is presentation, not data: the structured `terms` are the source of truth, drafting no longer renders a PDF, and one is rendered only by the explicit "Save as PDF" action (`POST /api/contracts/:id/pdf`). Editing terms invalidates it (nulls `pdf_path`, deletes the GridFS file). The dashboard and WhatsApp both fetch the PDF through `GET /api/contracts/:id/pdf`, which 404s when none exists. Both writes carry the `version` the editor opened on, so an out-of-date editor gets a 409 even when nothing overlapped in time. A superseded file is deleted only after the write that replaced it has won the `version` check, and an upload whose attach loses or errors is removed (kept, and logged, only if the contract can't be confirmed detached from it). The one accepted orphan is a failed delete of an old file, which is logged with its id.
+
+**Request errors (every route):** parse params and body with `parseRequest` (`lib/validation.ts`) and answer through `sendRouteError` (`lib/routeErrors.ts`): bad input or id → 400, version conflict → 409, anything else → 500. A bare `ZodError` is deliberately a 500, because agents zod-parse LLM output too. Failures before a route runs (malformed JSON, oversized body) go to `middleware/errorHandler.ts`, so no response is ever Express's HTML error page.
 
 ---
 

@@ -5,12 +5,14 @@ import { getProfile, updateProfileSettings, withReminderDefaults } from "@/db/pr
 import { rescheduleBriefing } from "@/jobs/scheduler";
 import { isGoogleCalendarConfigured, isInstagramConfigured, isWhatsAppConfigured, isYouTubeConfigured } from "@/lib/env";
 import { logger } from "@/lib/logger";
+import { sendRouteError } from "@/lib/routeErrors";
+import { parseRequest } from "@/lib/validation";
 import type { ConnectionStatus, Profile, SettingsPayload } from "@/types";
 
 const router = Router();
 
 // Same "HH:MM" shape architecture.md documents for profile.briefing_time —
-// rejected here with a clean 400-via-catch rather than silently falling back
+// rejected here with a clean 400 rather than silently falling back
 // to a default cron expression the way jobs/scheduler.ts's own parser does,
 // since this is user input from a form, not a boot-time profile read.
 const BRIEFING_TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -63,7 +65,7 @@ router.get("/", async (_req: Request, res: Response) => {
 
 router.post("/", async (req: Request, res: Response) => {
   try {
-    const { briefingTime, reminders } = updateSettingsSchema.parse(req.body);
+    const { briefingTime, reminders } = parseRequest(updateSettingsSchema, req.body);
     const updated = await updateProfileSettings(briefingTime, reminders);
     if (!updated) {
       return res.status(404).json({ success: false, error: "No profile configured" });
@@ -73,8 +75,7 @@ router.post("/", async (req: Request, res: Response) => {
     rescheduleBriefing(updated.briefing_time, updated.timezone);
     return res.json({ success: true, data: toSettingsPayload(updated) });
   } catch (error) {
-    logger.error("routes/settings", "Failed to update settings", error);
-    return res.status(500).json({ success: false, error: "Failed to update settings" });
+    return sendRouteError(res, error, "routes/settings", "Failed to update settings", "Failed to update settings");
   }
 });
 

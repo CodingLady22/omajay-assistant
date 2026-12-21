@@ -28,6 +28,8 @@ type ScriptCommon = {
   title: string;
   trend_id?: string;
   hashtags: string[];
+  // Sent back with a save so an out-of-date editor is refused. Absent == 0.
+  version?: number;
   status: ScriptStatus;
   created_at: string;
 };
@@ -99,6 +101,8 @@ export type ContractTerms = {
   revisions: string | null;
 };
 
+export type ContractTermKey = keyof ContractTerms;
+
 // Mirrors server/src/types/index.ts's `ContractDoc` (the `contracts`
 // collection schema) as it arrives over JSON — _id/created_at as strings.
 export type Contract = {
@@ -106,8 +110,14 @@ export type Contract = {
   brand: string;
   deal_summary: string;
   terms: ContractTerms;
-  pdf_path: string;
+  // null = no PDF matches the current terms (fresh draft, or terms edited since
+  // the last render) — mirrors server/src/types/index.ts, feature 28.
+  pdf_path: string | null;
+  // The original draft's grounding — says nothing about fields in edited_fields.
   sources: string[];
+  edited_fields?: ContractTermKey[];
+  // Sent back with a save so an out-of-date editor is refused. Absent == 0.
+  version?: number;
   status: ContractStatus;
   created_at: string;
 };

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DEFAULT_TOPIC } from "@/agents/trends-agent";
 import { collections } from "@/db/collections";
 import { getProfile } from "@/db/profile";
+import { assertVersion, versionFilter, VersionConflictError } from "@/db/versioning";
 import { llm } from "@/lib/llm";
 import { logger } from "@/lib/logger";
 import { extractJson } from "@/lib/utils";
@@ -36,6 +37,13 @@ async function classifyKind(message: string): Promise<ScriptKind> {
   }
 }
 
+// Gemini sometimes returns the reel body as a list of shots/steps rather than
+// one string. A list of strings means the same thing, so join it; any other
+// shape is left alone for validation to reject.
+function joinIfStringList(value: unknown): unknown {
+  return Array.isArray(value) && value.every((item) => typeof item === "string") ? value.join("\n") : value;
+}
+
 // .min(1) on every text field matches routes/scripts.ts's reelDraftSchema
 // exactly — reviseScript() reuses this schema, so an empty field (e.g. she
 // says "remove the CTA") is rejected here, on this turn, rather than being
@@ -44,7 +52,7 @@ async function classifyKind(message: string): Promise<ScriptKind> {
 const reelGenerationSchema = z.object({
   title: z.string().min(1),
   hook: z.string().min(1),
-  body: z.string().min(1),
+  body: z.preprocess(joinIfStringList, z.string().min(1)),
   cta: z.string().min(1),
   hashtags: z.array(z.string()),
 });
@@ -143,11 +151,24 @@ Respond with ONLY a JSON object, no markdown, no explanation, in this exact shap
 export async function reviseScript(draft: ScriptDraft, instruction: string): Promise<ScriptDraft> {
   const profile = await getProfile();
   const prompt = buildRevisePrompt(draft, instruction, profile);
+  try {
+    return await requestRevision(draft.kind, prompt);
+  } catch (error) {
+    // Retry once, and only for a reply that is still unusable after
+    // normalizing (not valid JSON, or the wrong shape). A failed call to the
+    // model itself isn't retried here.
+    if (!(error instanceof z.ZodError || error instanceof SyntaxError)) throw error;
+    logger.warn("agents/content-agent", "Unusable revision reply — retrying once", error);
+    return requestRevision(draft.kind, prompt);
+  }
+}
+
+async function requestRevision(kind: ScriptDraft["kind"], prompt: string): Promise<ScriptDraft> {
   const result = await llm.invoke([{ role: "user", content: prompt }], { temperature: SCRIPT_TEMPERATURE });
   const raw = typeof result.content === "string" ? result.content : String(result.content);
-  const parsed = JSON.parse(extractJson(raw));
+  const parsed: unknown = JSON.parse(extractJson(raw));
 
-  if (draft.kind === "reel") {
+  if (kind === "reel") {
     return { kind: "reel", ...reelGenerationSchema.parse(parsed) };
   }
   return { kind: "caption", ...captionGenerationSchema.parse(parsed) };
@@ -180,17 +201,32 @@ export async function setScriptStatus(id: string, status: ScriptStatus): Promise
 // calendar's propose-then-confirm split (the revise loop never has commit
 // authority on its own). Updates the original document in place; `kind` isn't
 // part of the $set, so the stored doc's kind can never drift even if a stale
-// draft were somehow submitted.
-export async function updateScript(id: string, draft: ScriptDraft): Promise<ScriptDoc | null> {
+// draft were somehow submitted. `expectedVersion` is the one the editor (modal
+// or chat session) opened on: if the script has moved on, the save is refused,
+// so an out-of-date copy can't replace a newer one. Marking posted/draft
+// doesn't bump the version — it doesn't touch what an editor holds.
+export async function updateScript(id: string, draft: ScriptDraft, expectedVersion: number): Promise<ScriptDoc | null> {
+  const existing = await collections.scripts().findOne({ _id: new ObjectId(id) });
+  if (!existing) return null;
+  assertVersion(existing, expectedVersion);
+
   const fields =
     draft.kind === "reel"
       ? { title: draft.title, hook: draft.hook, body: draft.body, cta: draft.cta, hashtags: draft.hashtags }
       : { title: draft.title, variants: draft.variants, hashtags: draft.hashtags };
 
+  // A save that changes nothing writes nothing, as with contracts — otherwise
+  // it would make every other open editor look out of date.
+  const isUnchanged = Object.entries(fields).every(
+    ([key, value]) => JSON.stringify(Reflect.get(existing, key)) === JSON.stringify(value)
+  );
+  if (isUnchanged) return existing;
+
   const updated = await collections
     .scripts()
-    .findOneAndUpdate({ _id: new ObjectId(id) }, { $set: fields }, { returnDocument: "after" });
-  return updated ?? null;
+    .findOneAndUpdate(versionFilter(existing), { $set: fields, $inc: { version: 1 } }, { returnDocument: "after" });
+  if (!updated) throw new VersionConflictError();
+  return updated;
 }
 
 const SMALLTALK_SYSTEM_PROMPT = `You are Sofia's warm, concise AI assistant for her makeup/beauty content business.

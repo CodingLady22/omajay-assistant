@@ -5,6 +5,7 @@ import { useChatPrompt } from "@/lib/useChatPrompt";
 import { setScriptStatus } from "@/lib/api";
 import type { Script, ScriptStatus } from "@/lib/types";
 import { Chip } from "@/components/common/Chip";
+import { ScriptModal } from "@/components/scripts/ScriptModal";
 
 type Props = {
   script: Script;
@@ -84,10 +85,13 @@ export function ScriptCard({ script, onChange }: Props) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Carries the whole script (not just a prompt string) — a richer payload
-  // than useChatPrompt handles, so this is a separate small navigate call
-  // rather than extending that hook. ChatPanel reads `editScript` from
-  // location.state to enter its locked script-editing mode.
+  const [modal, setModal] = useState<"view" | "edit" | null>(null);
+
+  // Reached only through the Edit modal's "Edit with AI" (feature 28) — the
+  // card no longer jumps straight to chat. Carries the whole script (not just
+  // a prompt string) — a richer payload than useChatPrompt handles, so this is
+  // a separate small navigate call rather than extending that hook. ChatPanel
+  // reads `editScript` from location.state to enter its locked script-editing mode.
   function goToEdit(): void {
     if (!script._id) return;
     navigate("/", { state: { editScript: script } });
@@ -130,7 +134,8 @@ export function ScriptCard({ script, onChange }: Props) {
       </div>
       {renderBody(script)}
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {script.kind !== "carousel" && <Chip onClick={goToEdit}>Edit ✎</Chip>}
+        {script.kind !== "carousel" && <Chip onClick={() => setModal("view")}>View</Chip>}
+        {script.kind !== "carousel" && <Chip onClick={() => setModal("edit")}>Edit ✎</Chip>}
         <Chip onClick={() => goToChat(action.prompt)}>{action.label}</Chip>
         <Chip onClick={handleToggleStatus} disabled={isSubmitting}>
           {toggleLabel}
@@ -140,6 +145,15 @@ export function ScriptCard({ script, onChange }: Props) {
           error convention EventItem already established ahead of feature 25's unified
           error-styling pass. */}
       {error && <div className="mt-1.5 text-[11px] text-text-secondary">{error}</div>}
+      {modal && script.kind !== "carousel" && (
+        <ScriptModal
+          script={script}
+          mode={modal}
+          onClose={() => setModal(null)}
+          onSaved={() => onChange?.()}
+          onEditWithAi={goToEdit}
+        />
+      )}
     </div>
   );
 }

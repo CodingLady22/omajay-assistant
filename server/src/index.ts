@@ -4,6 +4,7 @@ import { createStandardIndexes } from "@/db/indexes";
 import { registerJobs } from "@/jobs/scheduler";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
+import { errorHandler } from "@/middleware/errorHandler";
 import { requireAuth } from "@/middleware/requireAuth";
 import authRouter from "@/routes/auth";
 import calendarRouter from "@/routes/calendar";
@@ -41,6 +42,9 @@ async function bootstrap(): Promise<void> {
   app.use("/api/contracts", contractsRouter);
   app.use("/api/documents", documentsRouter);
   app.use("/api/settings", settingsRouter);
+
+  // After every router: Express only reaches an error handler mounted last.
+  app.use(errorHandler);
 
   app.listen(env.PORT, () => {
     logger.info("index", `Server listening on port ${env.PORT}`);

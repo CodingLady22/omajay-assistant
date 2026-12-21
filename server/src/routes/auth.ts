@@ -2,6 +2,8 @@ import { Router } from "express";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { logger } from "@/lib/logger";
+import { sendRouteError } from "@/lib/routeErrors";
+import { parseRequest } from "@/lib/validation";
 import {
   createSessionToken,
   getSessionTokenFromRequest,
@@ -64,7 +66,7 @@ router.post("/login", (req: Request, res: Response) => {
       return res.status(429).json({ success: false, error: "Too many attempts — try again in a few minutes." });
     }
 
-    const { password } = loginBodySchema.parse(req.body);
+    const { password } = parseRequest(loginBodySchema, req.body);
     if (!verifyPassword(password)) {
       registerFailedAttempt(ip);
       return res.status(401).json({ success: false, error: "Incorrect password" });
@@ -74,8 +76,7 @@ router.post("/login", (req: Request, res: Response) => {
     res.cookie(SESSION_COOKIE_NAME, createSessionToken(), sessionCookieOptions());
     return res.json({ success: true, data: { authenticated: true } });
   } catch (error) {
-    logger.error("routes/auth", "Login failed", error);
-    return res.status(500).json({ success: false, error: "Couldn't log in right now — try again in a moment." });
+    return sendRouteError(res, error, "routes/auth", "Login failed", "Couldn't log in right now — try again in a moment.");
   }
 });
 
