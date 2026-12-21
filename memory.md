@@ -1,44 +1,43 @@
-# Memory — GitHub Actions CI
+# Memory — Feature 28: Scripts + Contracts View/Edit Modals
 
-Last updated: 2026-11-09
+Last updated: 2026-12-21
 
 ## What was built
 
-A checks-only CI pipeline (no deploy, no secrets, no env vars — none are needed to typecheck/lint/build):
+Branch `scriptsContractsModals`, pushed, PR #26 open against `main` (CI passed: server typecheck; client typecheck/lint/build). Not merged. Commits: `c0ff5d1`, `9dd3625`, `7871717` on top of `47a4c90`.
 
-- `.github/workflows/ci.yml` — triggers on push to `main` and on every pull request. Two parallel jobs on `ubuntu-latest`, each running inside its own package folder via `defaults.run.working-directory`:
-  - `server`: checkout → setup-node (npm cache, `server/package-lock.json`) → `npm ci` → `npm run typecheck`
-  - `client`: checkout → setup-node (npm cache, `client/package-lock.json`) → `npm ci` → `npm run typecheck` → `npm run lint` → `npm run build`
-- `.nvmrc` at repo root containing `22`; both jobs use `node-version-file: .nvmrc` so CI reads the declared version rather than a second hardcoded copy.
-- `server/package.json` and `client/package.json`: added `"typecheck": "tsc -b --noEmit"` and `"engines": { "node": ">=22.12" }`.
-
-All of these were run locally and pass (server typecheck; client typecheck, lint, build). The workflow itself has not yet run on GitHub.
+- **Optimistic concurrency** for contracts and scripts via `version: number` (missing == 0). Editors send the version they opened on; server checks up front and filters the write on it; loser → `VersionConflictError` → 409 "This was changed elsewhere — reopen to see the latest version". Shared code: `server/src/db/versioning.ts`. Status toggles and no-edit saves don't bump version.
+- **Contract PDF lifecycle** (`contracts-agent.ts`): terms edit nulls `pdf_path` and deletes the old GridFS file only after a winning write; an uploaded PDF is detached/deleted if anything fails after upload.
+- **Request errors:** `lib/validation.ts` (`parseRequest`, `RequestValidationError` → 400, `objectIdSchema`), `lib/routeErrors.ts` (`sendRouteError`: 400/404/409/500), `lib/notFound.ts` (`NotFoundError` → 404), `middleware/errorHandler.ts` (JSON errors app-wide). All routes (auth, calendar, chat, contracts, documents, scripts, settings) converted. Unknown/already-handled calendar event id on confirm/discard → 404.
+- **Gemini revisions** (`content-agent.ts`): reel `body` returned as a list of strings is joined before validation; `reviseScript` retries once on ZodError/SyntaxError only.
+- **Client:** `Modal.tsx` shell (portal, focus trap/return, backdrop close only if mousedown+mouseup on backdrop, dirty → ConfirmDialog "Discard unsaved changes?", errors in pinned footer); `lib/normalize.ts` for dirty checks; `ContractModal`, `ScriptModal` (baseline snapshot, version, outdated state); `ChatPanel` + `ScriptEditBanner`: after a 409 the edit session disables textarea/Send/Enter, placeholder and banner say "Reopen the script to continue"; Discard ends it.
+- **Tests:** `npm run contracts:test`, new `npm run scripts:test` (both in `server/`). Docs updated: `context/architecture.md`, `ui-registry.md`, `progress-tracker.md` (feature 28 ticked).
 
 ## Decisions made
 
-- Every CI `run:` step is `npm ci` or an `npm run <script>` — CI mirrors what the developer runs locally, no bespoke inline commands.
-- Server and client are separate jobs (no root package.json / workspaces; each has its own lockfile).
-- Client keeps a standalone `typecheck` step even though `build` also runs `tsc -b` — deliberate, gives a clearer error line in the CI log.
-- Server has no lint and no build in CI: no ESLint config exists in `server/` and its tsconfig is `noEmit`. Adding server linting is a separate, later task, not part of the CI file.
-- Node pinned to major 22 (local is v22.12.0; Vite 8 needs `^20.19 || >=22.12`).
-- The `ci.yml` inline comments were stripped on disk by the developer between edits — treated as deliberate, not restored.
+- Version field (not exact-match on terms) is the concurrency mechanism for both contracts and scripts.
+- Bare ZodError from LLM output stays 500; only caller mistakes (`RequestValidationError`) are 400.
+- Scripts' X/Cancel close a dirty modal without confirm (by spec).
+- Commit attribution: commits end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; PR bodies end with the "Generated with Claude Code" line.
 
 ## Problems solved
 
-- None blocking. Noted: the repo had no `.nvmrc`/`engines`, so the Node version had to be inferred from the local install and Vite's engine range before being pinned.
+- No-op script save was bumping the version → unchanged-skip in `updateScript`.
+- Gemini returned reel `body` as an array → join + one retry.
+- Atlas intermittent `SSL alert number 80` TLS drops during tests → retry; temp local mongod for race tests. Likely IP access list / changing public IP; investigate before production.
+- Windows quirks: Bash tool rejects large heredocs (use Write tool); TaskStop leaves child node processes (kill by PID after checking command line).
 
 ## Current state
 
-- CI files and the two `package.json` edits are done and verified locally; PR creation was the final step of this session.
-- Server linting/build: intentionally absent.
-- All 27 app features remain shipped except 05 (WhatsApp) and 15-17 (Instagram DMs), still blocked on credentials.
+Everything above works and is verified (typecheck, lint, both test scripts at the time of the follow-up commit, real-UI click-throughs). The last commit `7871717` (chat lockout after 409, calendar 404, banner comment) passed CI but was NOT re-run through `contracts:test`/`scripts:test`, NOT clicked through in a browser, and NOT reviewed with the `review` skill. Working tree clean. The user's own dev servers weren't running.
 
 ## Next session starts with
 
-Check the CI run on the PR (first real run on GitHub's runners) and fix anything environment-specific if it fails. After that, the recorded follow-ups still stand: briefing status-based filter (small own feature), `ContractCard` link-chip extraction on a third occurrence, and the production cutover (WhatsApp/Instagram/Google Calendar, plus the deferred auth hardening: `trust proxy` and `requireAuth` explicit allowlist).
+1. Manually test per the list given to the user: edit/save, Save as PDF (incl. double-click), two-tab stale save, chat edit session 409 lockout, drag-select/dirty Escape, calendar confirm/discard twice.
+2. Optionally run `review` on commit `7871717`, then merge PR #26 (user merges; Claude never merges) and move on to the next feature in `context/build-plan.md`.
 
 ## Open questions
 
-- Whether to add server linting (needs an ESLint config first) as its own task.
-- `DASHBOARD_PASSWORD` is still a dev value in `server/.env`; Sofia needs a real private one before production.
-- `@langchain/google` is still pre-1.0 — re-check during the multi-provider hardening pass.
+- Deferred (recorded in `progress-tracker.md`): Back/refresh discards dirty modal edits (possible `beforeunload` guard); orphaned GridFS file when deleting an OLD PDF fails (periodic cleanup later); list-of-objects revision body not joined (one retry only).
+- Minor: `updateScript` doesn't check draft.kind vs stored kind (pre-existing).
+- Atlas TLS instability to investigate before production.
